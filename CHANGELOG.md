@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0]
+
 ### Added
 
 - Added 18 built-in tool adapters, including Lingma, CodeArts Agent, MiniMax Code, GitLab Duo CLI, Grok Build, Warp, and Zed, with bundled product icons for all 18. Saved tool selections are preserved on upgrade.

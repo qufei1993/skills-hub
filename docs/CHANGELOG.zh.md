@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.2.0]
+
 ### 新增
 
 - 新增 18 个内置工具适配器，包括通义灵码、华为云码道、MiniMax Code、GitLab Duo CLI、Grok Build、Warp 和 Zed。18 项均内置产品图标，支持离线显示。升级时保留已保存的工具启用选择。
