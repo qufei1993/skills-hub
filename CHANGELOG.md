@@ -23,6 +23,8 @@ All notable changes to this project will be documented in this file.
 - Device sync now recognizes independently edited, same-name local directory installations and reconciles existing unbound duplicates while preserving the installed path and tool bindings.
 - Resolving the last device sync conflict now resumes the whole sync, including pending uploads and downloads.
 - Independently installed copies of the same Skill share one sync selection. Switching modes preserves checkmarks and keeps excluded content on its original device and in the repository.
+- **Collection installation**: Install same-named Skills from different repositories separately. Show each original name and its source repository separately in the catalog installer and in My Skills.
+
 - **Desktop icon sizing**: Add consistent transparent margins to the macOS icon and desktop PNGs. Generate the master from the original SVG so repeated generation preserves the artwork size. ([#221](https://github.com/qufei1993/skills-hub/pull/221))
 
 ## [1.1.1]
