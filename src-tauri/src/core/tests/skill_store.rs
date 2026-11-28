@@ -1132,7 +1132,7 @@ fn migration_rebinds_imported_source_but_preserves_original_source() {
 #[test]
 fn history_can_load_beyond_fifty_without_duplicates() {
     let (_dir, store) = make_store();
-    for i in 0..55 {
+    for i in (0..55).rev() {
         let id = format!("run-{i:02}");
         store.start_device_sync_run(&id, 1).unwrap();
         store
@@ -1142,6 +1142,8 @@ fn history_can_load_beyond_fifty_without_duplicates() {
     let initial = store.list_device_sync_history(50).unwrap();
     let expanded = store.list_device_sync_history(100).unwrap();
     assert_eq!(initial.len(), 50);
+    // Runs can start within one millisecond. The last inserted one is the latest.
+    assert_eq!(initial[0].id, "run-00");
     assert_eq!(expanded.len(), 55);
     assert_eq!(
         initial.iter().map(|run| &run.id).collect::<Vec<_>>(),

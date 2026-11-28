@@ -296,7 +296,11 @@ export type DeviceSyncSchedule =
 
 export type RepositoryVisibility = 'public' | 'private' | 'internal' | 'unknown'
 
+export type DeviceSyncScope = { mode: 'all' | 'include' | 'exclude'; include: string[]; exclude: string[] }
+export type DeviceSyncScopeSkill = { id: string; name: string; tags: string[]; local: boolean; remote: boolean; aliases?: string[] }
+
 export type DeviceSyncConfigDto = {
+  scope?: DeviceSyncScope
   visibility?: RepositoryVisibility
   public_upload_confirmed?: boolean
   provider: DeviceSyncProvider
@@ -373,6 +377,11 @@ export type DeviceSyncRunResult = {
   changes: DeviceSyncChangeSummary
   message: string
 }
+
+export type DeviceSyncResolutionOutcome =
+  | { state: 'more_conflicts' }
+  | { state: 'finished'; result: DeviceSyncRunResult }
+  | { state: 'sync_failed'; result: string }
 
 export type DeviceSyncStatus = {
   tool_issues?: { skill_name: string; tool: string }[]

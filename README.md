@@ -20,11 +20,11 @@ If macOS says the app is damaged or the developer cannot be verified, see the [i
 - **Sync to your tools**: Choose target tools and global or supported project scope, or add a custom directory.
 - **Manage in bulk**: Organize tags, choose tools, enable or disable Skills, and update multiple selected Skills while keeping their saved settings.
 - **Manage through AI**: Ask your coding agent to install, update, and organize Skills using the same library as the desktop app.
-- **Sync across devices**: Keep Skill files, descriptions, and tags aligned through a GitHub, GitLab, or Gitee repository.
+- **Sync across devices**: Choose which Skills each computer shares through a GitHub, GitLab, or Gitee repository. Sync includes files, descriptions, and tags.
 
 ## Supported tools
 
-Skills Hub supports **48 AI coding tools**, including Claude Code, Codex, Cursor, and OpenCode. Custom tool directories are also supported.
+Skills Hub supports **66 AI coding tools**, including Claude Code, Codex, Cursor, and OpenCode. Custom tool directories are also supported.
 
 [View the full supported tool list →](https://aiskillshub.link/docs/tool-paths)
 

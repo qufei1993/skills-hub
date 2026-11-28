@@ -90,7 +90,11 @@ const TagsPage = ({
               filteredTags.map((tag) => (
                 <div className="tags-table-row" key={tag.id}>
                   <button className="tags-table-name" type="button" onClick={() => onViewTag(tag.id)}>{tag.name}</button>
-                  <span>{tag.skill_count}</span>
+                  <button className="tags-table-count" type="button"
+                    aria-label={t('viewTaggedSkillsCount', { tag: tag.name, count: tag.skill_count })}
+                    onClick={() => onViewTag(tag.id)}>
+                    {tag.skill_count}
+                  </button>
                   <span>{formatRelative(tag.updated_at)}</span>
                   <span className="tags-table-actions">
                     <button type="button" aria-label={t('rename')} title={t('rename')} onClick={() => onRenameTag(tag)}><Pencil size={15} /></button>

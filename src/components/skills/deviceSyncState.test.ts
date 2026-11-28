@@ -51,6 +51,7 @@ describe('device sync UI state', () => {
   })
   it('defaults to GitHub with all startup credential access disabled', () => {
     expect(buildDeviceSyncForm()).toEqual({
+      scope: { mode: 'all', include: [], exclude: [] },
       visibility: 'unknown',
       publicUploadConfirmed: false,
       provider: 'github',
@@ -209,6 +210,13 @@ describe('device sync UI state', () => {
       syncState: 'conflicts',
       defaultActivity: 'conflicts',
     })
+  })
+
+  it('shows pending changes after conflicts are resolved until a whole sync finishes', () => {
+    expect(getDeviceSyncExperience({
+      configured: true, authorized: true, hasRepository: true, conflictCount: 0,
+      busyAction: null, lastRunStatus: 'conflicts',
+    }).syncState).toBe('changes')
   })
 
   it('shows the running state while a connected sync is in progress', () => {

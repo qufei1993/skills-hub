@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -6,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use super::device_sync::types::{
-    DeviceSyncConfig, DeviceSyncDevice, SyncConflict, SyncHistoryEntry, TrashEntry,
+    DeviceSyncConfig, DeviceSyncDevice, SyncConflict, SyncHistoryEntry, SyncScopeMode, TrashEntry,
 };
 
 const DB_FILE_NAME: &str = "skills_hub.db";
@@ -107,7 +108,7 @@ fn prune_device_sync_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
            SELECT 'device_sync.run_items.' || id
            FROM device_sync_runs
            WHERE finished_at IS NOT NULL
-           ORDER BY started_at DESC, id DESC
+           ORDER BY started_at DESC, rowid DESC
            LIMIT -1 OFFSET ?1
          )",
         params![DEVICE_SYNC_HISTORY_LIMIT as i64],
@@ -117,7 +118,7 @@ fn prune_device_sync_history(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          WHERE id IN (
            SELECT id FROM device_sync_runs
            WHERE finished_at IS NOT NULL
-           ORDER BY started_at DESC, id DESC
+           ORDER BY started_at DESC, rowid DESC
            LIMIT -1 OFFSET ?1
          )",
         params![DEVICE_SYNC_HISTORY_LIMIT as i64],
@@ -572,26 +573,56 @@ impl SkillStore {
         })
     }
 
+    fn read_scope_aliases(conn: &Connection) -> Result<BTreeMap<String, String>> {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'device_sync.scope_aliases'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map(|json| serde_json::from_str(&json).context("decode device sync Skill aliases"))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    pub(crate) fn scope_aliases(&self) -> Result<BTreeMap<String, String>> {
+        self.with_conn(Self::read_scope_aliases)
+    }
+
     pub fn get_device_sync_config(&self) -> Result<Option<DeviceSyncConfig>> {
         self.with_conn(|conn| {
             let mut stmt =
                 conn.prepare("SELECT config_json FROM device_sync_config WHERE id = 1 LIMIT 1")?;
             let mut rows = stmt.query([])?;
-            rows.next()?
-                .map(|row| row.get::<_, String>(0))
-                .transpose()?
-                .map(|json| serde_json::from_str(&json).context("decode device sync config"))
-                .transpose()
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            let mut config: DeviceSyncConfig = serde_json::from_str(&row.get::<_, String>(0)?)
+                .context("decode device sync config")?;
+            config.scope.remap_ids(&Self::read_scope_aliases(conn)?);
+            Ok(Some(config))
         })
     }
 
     pub fn save_device_sync_config(&self, config: &DeviceSyncConfig) -> Result<()> {
+        self.save_sync_config_with_settings(config, &[])
+    }
+
+    pub(crate) fn save_sync_config_with_settings(
+        &self,
+        config: &DeviceSyncConfig,
+        settings: &[(String, String)],
+    ) -> Result<()> {
         if let Some(schedule) = &config.auto_sync_schedule {
             schedule.validate()?;
         }
-        let json = serde_json::to_string(config)?;
         self.with_conn(|conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            let mut config = config.clone();
+            config.scope.remap_ids(&Self::read_scope_aliases(&tx)?);
+            let json = serde_json::to_string(&config)?;
+            tx.execute(
                 "INSERT INTO device_sync_config (id, config_json, updated_at)
                  VALUES (1, ?1, ?2)
                  ON CONFLICT(id) DO UPDATE SET
@@ -599,6 +630,30 @@ impl SkillStore {
                    updated_at = excluded.updated_at",
                 params![json, now_ms()],
             )?;
+            for (key, value) in settings {
+                tx.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )?;
+            }
+            // Recompute conflicts against the current remote if a skipped Skill rejoins later.
+            let cleanup = match config.scope.mode {
+                SyncScopeMode::All => None,
+                SyncScopeMode::Include => Some((
+                    "DELETE FROM device_sync_conflicts WHERE status = 'pending'
+                     AND skill_id NOT IN (SELECT value FROM json_each(?1))",
+                    &config.scope.include,
+                )),
+                SyncScopeMode::Exclude => Some((
+                    "DELETE FROM device_sync_conflicts WHERE status = 'pending'
+                     AND skill_id IN (SELECT value FROM json_each(?1))",
+                    &config.scope.exclude,
+                )),
+            };
+            if let Some((sql, ids)) = cleanup {
+                tx.execute(sql, [serde_json::to_string(ids)?])?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -729,7 +784,7 @@ impl SkillStore {
                         conflicted, commit_hash, error
                  FROM device_sync_runs
                  WHERE finished_at IS NOT NULL
-                 ORDER BY started_at DESC, id DESC LIMIT ?1",
+                 ORDER BY started_at DESC, rowid DESC LIMIT ?1",
             )?;
             let rows = stmt.query_map(params![limit as i64], |row| {
                 let id: String = row.get(0)?;
@@ -945,7 +1000,7 @@ impl SkillStore {
             anyhow::ensure!(changed == 1, "device sync conflict is no longer pending");
             if !changes.is_empty() {
                 let previous_run: Option<(String, i64)> = tx.query_row(
-                    "SELECT status, COALESCE(finished_at, started_at) FROM device_sync_runs WHERE status != 'resolved' ORDER BY started_at DESC, id DESC LIMIT 1",
+                    "SELECT status, COALESCE(finished_at, started_at) FROM device_sync_runs WHERE status != 'resolved' ORDER BY started_at DESC, rowid DESC LIMIT 1",
                     [], |row| Ok((row.get(0)?, row.get(1)?)),
                 ).optional()?;
                 if let Some(previous_run) = previous_run {
@@ -1685,6 +1740,11 @@ impl SkillStore {
                     params![new_id, old_id],
                 )?;
                 conn.execute(
+                    "UPDATE discovered_skills SET imported_skill_id=?1 WHERE imported_skill_id=?2",
+                    params![new_id, old_id],
+                )?;
+                super::workspace::remap_preset_skill(conn, old_id, new_id)?;
+                conn.execute(
                     "UPDATE skill_source_checks SET skill_id=?1 WHERE skill_id=?2",
                     params![new_id, old_id],
                 )?;
@@ -1721,6 +1781,16 @@ impl SkillStore {
                         format!("device_sync.shared_source.{old_id}")
                     ],
                 )?;
+                // Drafts and inactive lists can still refer to any earlier local ID.
+                // Move those references in the same transaction as the library record.
+                let mut aliases = Self::read_scope_aliases(conn)?;
+                aliases.remove(new_id);
+                for target in aliases.values_mut().filter(|id| id.as_str() == old_id) {
+                    *target = new_id.to_owned();
+                }
+                aliases.insert(old_id.to_owned(), new_id.to_owned());
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('device_sync.scope_aliases', ?1)",
+                    [serde_json::to_string(&aliases)?])?;
                 conn.execute("DELETE FROM skills WHERE id = ?1", params![old_id])?;
                 Ok(())
             })();
@@ -1814,6 +1884,21 @@ impl SkillStore {
             )?;
             let rows = statement.query_map(params![tag_id], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub(crate) fn tag_names_by_skill(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT l.skill_id, t.name FROM skill_tag_links l
+                 JOIN skill_tags t ON t.id = l.tag_id ORDER BY t.name",
+            )?;
+            let mut tags = BTreeMap::<String, Vec<String>>::new();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                tags.entry(row.get(0)?).or_default().push(row.get(1)?);
+            }
+            Ok(tags)
         })
     }
 

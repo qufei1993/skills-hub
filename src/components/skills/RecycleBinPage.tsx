@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArchiveRestore,
   CircleHelp,
+  Copy,
   FileText,
   LoaderCircle,
   Search,
@@ -45,6 +46,8 @@ const RecycleBinPage = ({ installedTools, active, isTauri, invokeTauri, onChange
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
   const [clearConfirmation, setClearConfirmation] = useState('')
+  const confirmationInputRef = useRef<HTMLInputElement>(null)
+  const confirmationPhrase = t('recycleBin.clearConfirmPhrase')
   const [clearIds, setClearIds] = useState<string[]>([])
   const [clearing, setClearing] = useState(false)
 
@@ -146,6 +149,16 @@ const RecycleBinPage = ({ installedTools, active, isTauri, invokeTauri, onChange
     } catch (error) {
       toast.error(formatRecycleBinError(error, 'delete', t))
     } finally { setBusy(null) }
+  }
+
+  const copyConfirmationPhrase = async () => {
+    confirmationInputRef.current?.focus()
+    try {
+      await navigator.clipboard.writeText(confirmationPhrase)
+      toast.success(t('copied'))
+    } catch {
+      toast.error(t('copyFailed'))
+    }
   }
 
   const clear = async () => {
@@ -252,9 +265,22 @@ const RecycleBinPage = ({ installedTools, active, isTauri, invokeTauri, onChange
     <ConfirmActionModal
       open={confirmClear} loading={clearing}
       title={t('recycleBin.clearConfirmTitle')}
-      body={<><p>{t('recycleBin.clearConfirmHelp', { count: clearIds.length })}</p><label className="recycle-bin-clear-confirm"><span>{t('recycleBin.clearConfirmInstruction', { phrase: t('recycleBin.clearConfirmPhrase') })}</span><input type="text" aria-label={t('recycleBin.clearConfirmLabel')} autoComplete="off" disabled={clearing} value={clearConfirmation} onChange={(event) => setClearConfirmation(event.target.value)} /></label></>}
+      body={<>
+        <p>{t('recycleBin.clearConfirmHelp', { count: clearIds.length })}</p>
+        <div className="recycle-bin-clear-confirm">
+          <span id="recycle-bin-clear-instruction">{t('recycleBin.clearConfirmInstruction', { phrase: confirmationPhrase })}</span>
+          <div className="recycle-bin-confirm-entry">
+            <input ref={confirmationInputRef} type="text" aria-label={t('recycleBin.clearConfirmLabel')}
+              aria-describedby="recycle-bin-clear-instruction" autoComplete="off" disabled={clearing}
+              value={clearConfirmation} onChange={event => setClearConfirmation(event.target.value)} />
+            <button type="button" className="btn btn-secondary" disabled={clearing} onClick={() => void copyConfirmationPhrase()}>
+              <Copy size={14} aria-hidden="true" />{t('recycleBin.copyConfirmationPhrase')}
+            </button>
+          </div>
+        </div>
+      </>}
       cancelLabel={t('cancel')} confirmLabel={t('recycleBin.confirmClear')}
-      confirmDisabled={clearConfirmation !== t('recycleBin.clearConfirmPhrase')}
+      confirmDisabled={clearConfirmation !== confirmationPhrase}
       returnFocusRef={titleRef}
       onRequestClose={() => { setConfirmClear(false); setClearConfirmation(''); setClearIds([]) }} onConfirm={() => void clear()}
     />

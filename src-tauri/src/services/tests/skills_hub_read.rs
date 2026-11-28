@@ -411,6 +411,40 @@ fn disabled_but_detected_agents_remain_installed() {
 }
 
 #[test]
+fn upgrading_a_saved_catalog_preserves_choices_until_a_new_tool_is_enabled() {
+    let fixture = Fixture::new();
+    let service = fixture.open();
+    let store = service.store();
+    let legacy = r#"{"disabled_builtin_tools":["cursor"],"custom_tools":[]}"#;
+    store.set_setting(TOOL_CONFIG_SETTING, legacy).unwrap();
+    let mut config = crate::core::tool_adapters::load_tool_config(store).unwrap();
+    assert!(config
+        .disabled_builtin_tools
+        .iter()
+        .any(|key| key == "cursor"));
+    assert!(config
+        .disabled_builtin_tools
+        .iter()
+        .any(|key| key == "lingma"));
+    assert!(!config
+        .disabled_builtin_tools
+        .iter()
+        .any(|key| key == "codex"));
+    assert_eq!(
+        store.get_setting(TOOL_CONFIG_SETTING).unwrap().as_deref(),
+        Some(legacy)
+    );
+    config.disabled_builtin_tools.retain(|key| key != "lingma");
+    save_tool_config(store, config.clone()).unwrap();
+    let stored = store.get_setting(TOOL_CONFIG_SETTING).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<ToolConfig>(&stored).unwrap(), config);
+    assert_eq!(
+        crate::core::tool_adapters::load_tool_config(store).unwrap(),
+        config
+    );
+}
+
+#[test]
 fn custom_agent_home_paths_use_the_runtime_home_root() {
     let fixture = Fixture::new();
     let service = fixture.open();

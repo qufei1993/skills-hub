@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import DeviceSyncPage from './DeviceSyncPage'
+import DeviceSyncScopeEditor from './DeviceSyncScopeEditor'
 
 const invokeMock = vi.hoisted(() => vi.fn())
 
@@ -199,6 +201,234 @@ describe('DeviceSyncPage', () => {
       }),
     }))
     await waitFor(() => expect(invokeMock.mock.calls.some(([command]) => command === 'run_device_sync')).toBe(true))
+  })
+
+  it('confirms a single strategy for the displayed conflicts and retries only the remaining ones', async () => {
+    const success = vi.spyOn(toast, 'success')
+    let ids = ['alpha', 'beta', 'gamma']
+    let fail = true
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_device_sync_config') return { provider: 'gitlab', remote_url: 'git@example.test:sync.git', branch: 'main' }
+      if (command === 'get_device_sync_pending_oauth') return null
+      if (command === 'get_device_sync_status') return { configured: true, is_running: false, conflict_count: ids.length }
+      if (command === 'get_device_sync_conflicts') return ids.map(id => ({ id, skill_id: id, skill_name: id, files: ['SKILL.md'] }))
+      if (command === 'resolve_device_sync_conflicts') {
+        if (fail) { ids = ids.slice(1); throw 'DEVICE_SYNC_FAILURE_permission' }
+        ids = []
+        return { state: 'finished', result: { status: 'success' } }
+      }
+      return []
+    })
+    const t = ((key: string, values?: { count?: number }) => values?.count === undefined ? key : key + ' ' + values.count) as TFunction
+    render(<DeviceSyncPage active isTauri onSkillsChanged={vi.fn(async () => undefined)} onConflictCountChange={vi.fn()} onOpenToolIssues={vi.fn()} t={t} />)
+    const option = async (mode: string) => screen.findByRole('button', { name: 'deviceSync.bulkChoice.' + mode })
+    fireEvent.click(await option('keep_local'))
+    fireEvent.click(await option('use_remote'))
+    expect(screen.getByText('deviceSync.bulkEffect.use_remote 3')).toBeTruthy()
+    expect(invokeMock.mock.calls.some(([command]) => command.startsWith('resolve_device_sync'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.bulkApply 3' }))
+    expect(await screen.findByText(/deviceSync.bulkStopped/)).toBeTruthy()
+    expect(invokeMock).toHaveBeenCalledWith('resolve_device_sync_conflicts', { conflictIds: ['alpha', 'beta', 'gamma'], resolution: 'use_remote' })
+    await waitFor(() => expect(screen.queryByRole('button', { name: /alpha/ })).toBeNull())
+    fail = false
+    fireEvent.click(await option('keep_local'))
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.bulkApply 2' }))
+    expect(await screen.findByText('deviceSync.noConflicts')).toBeTruthy()
+    expect(invokeMock).toHaveBeenCalledWith('resolve_device_sync_conflicts', { conflictIds: ['beta', 'gamma'], resolution: 'keep_local' })
+    expect(success).toHaveBeenCalledWith('deviceSync.syncComplete')
+  })
+
+  it('chooses local and repository Skills before the first sync and retains the draft after a failed refresh', async () => {
+    let saved: Record<string, unknown> | null = null
+    const local = { id: 'home', name: 'Home guide', local: true, remote: false }
+    const remote = { id: 'shared', name: 'Team guide', local: false, remote: true }
+    let failRefresh = true
+    invokeMock.mockImplementation(async (command: string, args?: { refreshRemote?: boolean; config?: Record<string, unknown> }) => {
+      if (command === 'get_device_sync_config') return saved
+      if (command === 'get_device_sync_pending_oauth') return null
+      if (command === 'get_device_sync_status') return { configured: !!saved, is_running: false, conflict_count: 0 }
+      if (command === 'save_device_sync_config') {
+        saved = args?.config ?? null
+        return saved
+      }
+      if (command === 'list_device_sync_scope_skills') {
+        if (!args?.refreshRemote) return [local]
+        if (failRefresh) throw new Error('DEVICE_SYNC_FAILURE_fetch')
+        return [remote, local]
+      }
+      return []
+    })
+    render(<DeviceSyncPage active isTauri onSkillsChanged={vi.fn(async () => undefined)} onConflictCountChange={vi.fn()} onOpenToolIssues={vi.fn()} t={((key: string) => key) as TFunction} />)
+    const url = await screen.findByLabelText('deviceSync.remoteUrl')
+    fireEvent.change(url, { target: { value: 'git@example.invalid:skills.git' } })
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.chooseBeforeSync' }))
+    const localBox = await screen.findByRole('checkbox', { name: /Home guide/ })
+    expect(screen.getByText('deviceSync.visualState.ready')).toBeTruthy()
+    expect(saved).toMatchObject({ scope: { mode: 'include', include: [], exclude: [] }, auto_sync: false })
+    fireEvent.click(localBox)
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.scopeRefresh' }))
+    expect(await screen.findByText('deviceSync.scopeLoadFailed')).toBeTruthy()
+    expect((localBox as HTMLInputElement).checked).toBe(true)
+    failRefresh = false
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.retry' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Team guide/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.saveChanges' }))
+    await waitFor(() => expect(saved).toMatchObject({ scope: { mode: 'include', include: ['home', 'shared'], exclude: [] } }))
+    expect(invokeMock.mock.calls.some(([command]) => command === 'run_device_sync')).toBe(false)
+  })
+
+  it('keeps inclusion and exclusion lists independent through save, cancel and sync-all', async () => {
+    let saved = { mode: 'all', include: [] as string[], exclude: [] as string[] }
+    const config = () => ({ provider: 'github', remote_url: 'git@example.invalid:scope.git', branch: 'main', scope: saved })
+    invokeMock.mockImplementation(async (command: string, args?: { config: { scope: typeof saved } }) => {
+      if (command === 'get_device_sync_config') return config()
+      if (command === 'get_device_sync_pending_oauth') return null
+      if (command === 'get_device_sync_status') return { configured: true, is_running: false, conflict_count: 0 }
+      if (command === 'list_device_sync_scope_skills') return ['Office', 'Home'].map(id => ({ id, name: id, local: true, remote: true }))
+      if (command === 'save_device_sync_config') {
+        saved = args!.config.scope
+        return config()
+      }
+      return []
+    })
+    render(<DeviceSyncPage active isTauri onSkillsChanged={vi.fn(async () => undefined)} onConflictCountChange={vi.fn()} onOpenToolIssues={vi.fn()} t={((key: string) => key) as TFunction} />)
+    const open = async () => fireEvent.click(await screen.findByRole('button', { name: 'deviceSync.syncSettings' }))
+    const mode = (value: string) => screen.getByRole('button', { name: new RegExp('deviceSync.scopeMode.' + value) })
+    const box = async (name: string) => await screen.findByRole<HTMLInputElement>('checkbox', { name: new RegExp(name) })
+    const save = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'deviceSync.saveChanges' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+
+    await open()
+    fireEvent.click(mode('exclude'))
+    expect(mode('all').textContent).toContain('deviceSync.scopeInEffect')
+    expect(mode('exclude').textContent).toContain('deviceSync.scopeAfterSave')
+    fireEvent.click(await box('Office'))
+    const expand = () => fireEvent.click(screen.getByRole('button', { name: 'deviceSync.expandSettings' }))
+    const fullscreen = () => screen.getByRole('dialog').classList.contains('is-fullscreen')
+    expand()
+    expect(fullscreen()).toBe(true)
+    expect((await box('Office')).checked).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.restoreDrawer' }))
+    expect(fullscreen()).toBe(false)
+    expand()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(fullscreen()).toBe(false)
+    expect((await box('Office')).checked).toBe(true)
+    expand()
+    await save()
+    expect(saved).toEqual({ mode: 'exclude', exclude: ['Office'], include: [] })
+
+    await open()
+    expect(fullscreen()).toBe(false)
+    expect(mode('exclude').getAttribute('aria-current')).toBe('true')
+    fireEvent.click(mode('include'))
+    expect((await box('Office')).checked).toBe(false)
+    fireEvent.click(await box('Home'))
+    fireEvent.click(mode('exclude'))
+    expect((await box('Office')).checked).toBe(true)
+    expect((await box('Home')).checked).toBe(false)
+    fireEvent.click(mode('include'))
+    expect((await box('Home')).checked).toBe(true)
+    await save()
+
+    await open()
+    fireEvent.click(mode('exclude'))
+    fireEvent.click(await box('Office'))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await open()
+    expect(mode('include').getAttribute('aria-current')).toBe('true')
+    fireEvent.click(mode('all'))
+    await save()
+    expect(saved).toEqual({ mode: 'all', exclude: ['Office'], include: ['Home'] })
+    await open()
+    fireEvent.click(mode('exclude'))
+    expect((await box('Office')).checked).toBe(true)
+    fireEvent.click(mode('include'))
+    expect((await box('Office')).checked).toBe(false)
+    expect((await box('Home')).checked).toBe(true)
+  })
+
+  it('matches any selected tag, combines search and preserves hidden scope selections', async () => {
+    const tagged = { id: 'review', name: 'Review notes', tags: ['Office'], local: true, remote: false }
+    const shared = { id: 'shared', name: 'Shared guide', tags: ['office', 'Docs'], local: true, remote: true }
+    const remote = { id: 'team', name: 'Team notes', tags: ['Docs'], local: false, remote: true }
+    const plain = { id: 'home', name: 'Home notes', tags: [], local: true, remote: true }
+    invokeMock.mockResolvedValueOnce([tagged, shared, remote, plain]).mockResolvedValueOnce([plain])
+    const scope = { mode: 'exclude' as const, include: [], exclude: ['home', 'missing'] }
+    const onChange = vi.fn()
+    render(<DeviceSyncScopeEditor scope={scope} savedScope={scope} onChange={onChange} disabled={false}
+      t={((key: string) => key) as TFunction} />)
+    const trigger = screen.getByRole('button', { name: /deviceSync.scopeTagFilter/ })
+    fireEvent.click(trigger)
+    const options = within(screen.getByRole('group', { name: 'deviceSync.scopeTagFilter' }))
+    const office = await options.findByRole('button', { name: /^office$/i })
+    const docs = options.getByRole('button', { name: 'Docs' })
+    const untagged = options.getByRole('button', { name: 'untagged' })
+    fireEvent.click(office)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    fireEvent.click(docs)
+    expect(office.getAttribute('aria-pressed')).toBe('true')
+    expect(docs.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    fireEvent.click(untagged)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(4)
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /Home notes/ }).checked).toBe(true)
+    fireEvent.click(untagged)
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'team' } })
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('checkbox', { name: /Team notes/ }))
+    expect(onChange).toHaveBeenCalledWith({ ...scope, exclude: ['home', 'missing', 'team'] })
+    fireEvent.keyDown(docs, { key: 'Escape' })
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+    fireEvent.click(screen.getByRole('button', { name: 'deviceSync.scopeRefresh' }))
+    expect(await screen.findByText('deviceSync.scopeNoMatch')).toBeTruthy()
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(trigger)
+    expect(office.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(docs)
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    fireEvent.click(options.getByRole('button', { name: 'clearAll' }))
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /missing/ }).checked).toBe(true)
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows one checked row when a saved local selection acquires a repository ID', async () => {
+    const scope = { mode: 'exclude' as const, include: ['home-id'], exclude: ['home-id'] }
+    const onChange = vi.fn()
+    invokeMock.mockResolvedValue([{ id: 'repo-id', aliases: ['home-id'], name: 'Office notes', local: true, remote: true }])
+    const props = { savedScope: scope, disabled: false, onChange, t: ((key: string) => key) as TFunction }
+    const { rerender } = render(<DeviceSyncScopeEditor {...props} scope={scope} />)
+    const row = await screen.findByRole<HTMLInputElement>('checkbox', { name: /Office notes/ })
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+    expect(row.checked).toBe(true)
+    fireEvent.click(row)
+    expect(onChange).toHaveBeenCalledWith({ ...scope, exclude: [] })
+    rerender(<DeviceSyncScopeEditor {...props} scope={{ ...scope, mode: 'include', exclude: [] }} />)
+    expect(row.checked).toBe(true)
+    rerender(<DeviceSyncScopeEditor {...props} scope={{ ...scope, exclude: ['repo-id', 'home-id'] }} />)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+    expect(screen.queryByText(/deviceSync.scopeUnsaved/)).toBeNull()
+  })
+
+  it('shares the initial scope read and shows a saved ID only once when its Skill is missing', async () => {
+    let finish!: (rows: unknown[]) => void
+    const read = new Promise<unknown[]>(resolve => { finish = resolve })
+    invokeMock.mockImplementation(() => read)
+    const scope = { mode: 'exclude' as const, include: [], exclude: ['scope-demo'] }
+    render(<StrictMode><DeviceSyncScopeEditor scope={scope} savedScope={scope}
+      disabled={false} onChange={vi.fn()} t={((key: string) => key) as TFunction} /></StrictMode>)
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'list_device_sync_scope_skills')).toHaveLength(1)
+    await act(async () => { finish([]) })
+    const row = screen.getByRole('checkbox', { name: 'scope-demo deviceSync.scopeLocation.missing' })
+    expect((row as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByRole('button', { name: /deviceSync.scopeMode.exclude/ }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no match' } })
+    expect(screen.getByText('deviceSync.scopeNoMatch')).toBeTruthy()
   })
 
   it('clears a manual token when switching Git providers', async () => {

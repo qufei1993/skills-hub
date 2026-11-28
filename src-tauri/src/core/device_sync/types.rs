@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -25,8 +27,97 @@ pub struct CredentialUsage {
     pub origin: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncScopeMode {
+    #[default]
+    All,
+    Include,
+    Exclude,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(try_from = "StoredSyncScope")]
+pub struct SyncScope {
+    pub mode: SyncScopeMode,
+    pub include: BTreeSet<String>,
+    pub exclude: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct StoredSyncScope {
+    mode: SyncScopeMode,
+    include: Option<BTreeSet<String>>,
+    exclude: Option<BTreeSet<String>>,
+    // Earlier configs only recorded the active mode's selection.
+    ids: Option<BTreeSet<String>>,
+}
+
+impl TryFrom<StoredSyncScope> for SyncScope {
+    type Error = &'static str;
+
+    fn try_from(stored: StoredSyncScope) -> Result<Self, Self::Error> {
+        let StoredSyncScope {
+            mode,
+            include,
+            exclude,
+            ids,
+        } = stored;
+        let (include, exclude) = match mode {
+            SyncScopeMode::All => (include.unwrap_or_default(), exclude.unwrap_or_default()),
+            SyncScopeMode::Include => (
+                include.or(ids).ok_or("missing included Skill IDs")?,
+                exclude.unwrap_or_default(),
+            ),
+            SyncScopeMode::Exclude => (
+                include.unwrap_or_default(),
+                exclude.or(ids).ok_or("missing excluded Skill IDs")?,
+            ),
+        };
+        Ok(Self {
+            mode,
+            include,
+            exclude,
+        })
+    }
+}
+
+impl SyncScope {
+    pub fn remap_ids(&mut self, aliases: &BTreeMap<String, String>) {
+        if aliases.is_empty() {
+            return;
+        }
+        for list in [&mut self.include, &mut self.exclude] {
+            *list = std::mem::take(list)
+                .into_iter()
+                .map(|id| aliases.get(&id).cloned().unwrap_or(id))
+                .collect();
+        }
+    }
+
+    pub fn includes(&self, id: &str) -> bool {
+        match self.mode {
+            SyncScopeMode::All => true,
+            SyncScopeMode::Include => self.include.contains(id),
+            SyncScopeMode::Exclude => !self.exclude.contains(id),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ScopeSkill {
+    pub tags: Vec<String>,
+    pub id: String,
+    pub name: String,
+    pub local: bool,
+    pub remote: bool,
+    pub aliases: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DeviceSyncConfig {
+    #[serde(default)]
+    pub scope: SyncScope,
     #[serde(default)]
     pub visibility: RepositoryVisibility,
     #[serde(default)]
@@ -46,6 +137,7 @@ pub struct DeviceSyncConfig {
 impl Default for DeviceSyncConfig {
     fn default() -> Self {
         Self {
+            scope: SyncScope::default(),
             visibility: RepositoryVisibility::Unknown,
             public_upload_confirmed: false,
             provider: ProviderId::Github,
@@ -168,6 +260,14 @@ pub struct SyncRunResult {
     pub message: String,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", content = "result", rename_all = "snake_case")]
+pub enum ResolutionOutcome {
+    MoreConflicts,
+    Finished(SyncRunResult),
+    SyncFailed(String),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SyncStatus {
     #[serde(default)]
@@ -250,6 +350,38 @@ mod tests {
 
         assert!(!config.auto_check);
         assert!(!config.auto_sync);
+    }
+
+    #[test]
+    fn legacy_scope_ids_belong_only_to_their_saved_mode() {
+        use super::{SyncScope, SyncScopeMode};
+        for (mode, old_mode) in [
+            (SyncScopeMode::Include, "include"),
+            (SyncScopeMode::Exclude, "exclude"),
+        ] {
+            let raw = serde_json::json!({"mode": old_mode, "ids": ["office"]});
+            let mut scope: SyncScope = serde_json::from_value(raw).unwrap();
+            assert_eq!(
+                scope.include.contains("office"),
+                mode == SyncScopeMode::Include
+            );
+            assert_eq!(
+                scope.exclude.contains("office"),
+                mode == SyncScopeMode::Exclude
+            );
+            scope.include.insert("shared".into());
+            scope.exclude.insert("private".into());
+            scope.mode = SyncScopeMode::All;
+            assert!(scope.includes("private"));
+            let mut restored: SyncScope =
+                serde_json::from_value(serde_json::to_value(&scope).unwrap()).unwrap();
+            assert_eq!(scope, restored);
+            restored.mode = SyncScopeMode::Exclude;
+            assert!(!restored.includes("private"));
+            restored.mode = SyncScopeMode::Include;
+            assert!(restored.includes("shared"));
+            assert!(!restored.includes("private"));
+        }
     }
 
     #[test]

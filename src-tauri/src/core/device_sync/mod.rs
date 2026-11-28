@@ -1,5 +1,6 @@
 pub mod credentials;
 mod device_registry;
+mod duplicates;
 pub(crate) mod errors;
 mod git_repo;
 pub mod manifest;
@@ -7,6 +8,7 @@ pub mod merge;
 pub mod oauth;
 pub mod providers;
 pub mod scheduler;
+mod scope;
 mod text_merge;
 pub mod types;
 
@@ -125,7 +127,11 @@ impl<'a> DeviceSyncService<'a> {
         let Some(mut config) = self.store.get_device_sync_config()? else {
             return Ok(false);
         };
-        manifest::ensure_library_content(self.store)?;
+        manifest::ensure_library_content(self.store, &config.scope)?;
+        if config.scope.mode != types::SyncScopeMode::All || !self.paused_bases(&config)?.is_empty()
+        {
+            return Ok(false);
+        }
         let conflicts = self.store.list_device_sync_conflicts()?;
         let Some(remote_commit) = conflicts
             .first()
@@ -186,8 +192,8 @@ impl<'a> DeviceSyncService<'a> {
 
     pub fn check(&self) -> Result<SyncChangeSummary> {
         let _guard = try_lock_device_sync()?;
-        manifest::ensure_library_content(self.store)?;
         let config = self.require_config()?;
+        manifest::ensure_library_content(self.store, &config.scope)?;
         let proxy_url = get_github_proxy_url(self.store)?;
         let token = self.read_token(&config, &proxy_url)?;
         let repo_path = self.workspace_root.join("repository");
@@ -198,28 +204,8 @@ impl<'a> DeviceSyncService<'a> {
         self.ingest_discovered_devices(&repo, remote_oid)?;
         let remote = SyncManifest::read(&repo_path)?;
         let device = self.local_device_identity()?;
-        let (mut base, base_commit) = self.base_manifest(&repo, &config, remote_oid, &device.id)?;
-        let export = self.fresh_export()?;
-        let mut local = SyncManifest::read(&export)?;
-        reconcile_identities(&mut local, &remote, &export)?;
-        let resolved_bases = self.apply_resolved_bases(&repo, &config, base_commit, &mut base)?;
-        let plan = plan_merge_with_text(&base, &local, &remote, |id, path| {
-            merge_snapshot_file(
-                &repo,
-                resolved_bases.get(id).copied().or(base_commit),
-                remote_oid,
-                &export,
-                [&base, &local, &remote],
-                id,
-                path,
-            )
-        })?;
-        let summary = summarize(&plan, &local, &remote);
-        let _ = fs::remove_dir_all(export);
-        if remote_oid.is_none() && local.skills.is_empty() {
-            return Ok(SyncChangeSummary::default());
-        }
-        Ok(summary)
+        let merge = self.prepare_scoped_merge(&repo, &config, remote_oid, &device.id, &remote)?;
+        Ok(summarize(&merge.plan, &merge.local, &remote))
     }
 
     pub fn devices(&self) -> Result<Vec<DeviceSyncDevice>> {
@@ -300,22 +286,78 @@ impl<'a> DeviceSyncService<'a> {
         conflict_id: &str,
         resolution: ConflictResolution,
     ) -> Result<()> {
+        self.resolve_conflicts(&[conflict_id.to_owned()], resolution)
+    }
+
+    pub fn resolve_conflicts(&self, ids: &[String], resolution: ConflictResolution) -> Result<()> {
         let _guard = try_lock_device_sync()?;
-        manifest::ensure_library_content(self.store)?;
-        let conflict = self
+        self.resolve_selected_locked(ids, resolution).map(|_| ())
+    }
+
+    pub fn resolve_conflicts_and_sync(
+        &self,
+        ids: &[String],
+        resolution: ConflictResolution,
+    ) -> Result<types::ResolutionOutcome> {
+        let _guard = try_lock_device_sync()?;
+        if !self.resolve_selected_locked(ids, resolution)? {
+            return Ok(types::ResolutionOutcome::MoreConflicts);
+        }
+        // Re-plan against the current remote using the persisted conflict choices.
+        Ok(match self.sync_locked() {
+            Ok(result) => types::ResolutionOutcome::Finished(result),
+            Err(err) => {
+                types::ResolutionOutcome::SyncFailed(errors::safe_message(&err.to_string()))
+            }
+        })
+    }
+
+    fn resolve_selected_locked(
+        &self,
+        ids: &[String],
+        resolution: ConflictResolution,
+    ) -> Result<bool> {
+        let config = self.require_config()?;
+        manifest::ensure_library_content(self.store, &config.scope)?;
+        anyhow::ensure!(!ids.is_empty(), "no device sync conflicts selected");
+        let mut pending: BTreeMap<_, _> = self
             .store
             .list_device_sync_conflicts()?
             .into_iter()
-            .find(|item| item.id == conflict_id)
-            .context("device sync conflict not found")?;
-        let config = self.require_config()?;
+            .map(|c| (c.id.clone(), c))
+            .collect();
+        // Validate the confirmed snapshot before applying anything. Conflicts added
+        // since confirmation are left for the next decision.
+        let mut selected = Vec::with_capacity(ids.len());
+        for id in ids {
+            let conflict = pending
+                .remove(id)
+                .context("device sync conflict is no longer pending")?;
+            anyhow::ensure!(
+                config.scope.includes(&conflict.skill_id),
+                "Skill outside device sync scope"
+            );
+            selected.push(conflict);
+        }
+        for conflict in selected {
+            self.apply_conflict_resolution(&config, &conflict, resolution)?;
+        }
+        Ok(pending.is_empty())
+    }
+
+    fn apply_conflict_resolution(
+        &self,
+        config: &DeviceSyncConfig,
+        conflict: &SyncConflict,
+        resolution: ConflictResolution,
+    ) -> Result<()> {
         if matches!(resolution, ConflictResolution::KeepLocal) {
-            return self.remember_resolved_conflict(&config, &conflict, &[]);
+            return self.remember_resolved_conflict(config, conflict, &[]);
         }
         let repo_root = self.workspace_root.join("repository");
         let repo = git2::Repository::open(&repo_root)?;
         anyhow::ensure!(
-            git_repo::origin_matches(&repo, &config),
+            git_repo::origin_matches(&repo, config),
             "sync repository changed"
         );
         let commit = git2::Oid::from_str(&conflict.remote_commit)?;
@@ -340,7 +382,7 @@ impl<'a> DeviceSyncService<'a> {
                     direction: "download".into(),
                 });
             }
-            return self.remember_resolved_conflict(&config, &conflict, &changes);
+            return self.remember_resolved_conflict(config, conflict, &changes);
         }
         let remote = remote.unwrap();
         let snapshot = git_repo::skill_snapshot_at(&repo, commit, remote)?;
@@ -399,7 +441,7 @@ impl<'a> DeviceSyncService<'a> {
             snapshot.path(),
             &BTreeSet::new(),
         )?;
-        self.remember_resolved_conflict(&config, &conflict, &changes)
+        self.remember_resolved_conflict(config, conflict, &changes)
     }
 
     pub fn restore_trash(&self, trash_id: &str) -> Result<()> {
@@ -488,8 +530,8 @@ impl<'a> DeviceSyncService<'a> {
     }
 
     fn sync_attempt(&self) -> Result<SyncRunResult> {
-        manifest::ensure_library_content(self.store)?;
         let mut config = self.require_config()?;
+        manifest::ensure_library_content(self.store, &config.scope)?;
         let pending_conflicts = self.store.list_device_sync_conflicts()?;
         if !pending_conflicts.is_empty() {
             return Ok(SyncRunResult {
@@ -526,28 +568,25 @@ impl<'a> DeviceSyncService<'a> {
         self.ingest_discovered_devices(&repo, parent)?;
         let mut remote = SyncManifest::read(&repo_path)?;
         let device = self.local_device_identity()?;
-        let (mut base, base_commit) = self.base_manifest(&repo, &config, parent, &device.id)?;
-        let export = self.fresh_export()?;
-        let mut local = SyncManifest::read(&export)?;
-        for (old_id, new_id) in reconcile_identities(&mut local, &remote, &export)? {
+        let scope::PreparedMerge {
+            local,
+            export,
+            plan,
+            base_commit,
+            paused_bases,
+            mappings,
+            repairs,
+            scope,
+        } = self.prepare_scoped_merge(&repo, &config, parent, &device.id, &remote)?;
+        // Temporary exclusions protect unfinished repairs. Only the saved,
+        // device-specific selection is persisted (with adopted IDs remapped).
+        repairs.stage(self)?;
+        for (old_id, new_id) in mappings {
             self.store.adopt_skill_id(&old_id, &new_id)?;
         }
-        let resolved_bases = self.apply_resolved_bases(&repo, &config, base_commit, &mut base)?;
-        let plan = plan_merge_with_text(&base, &local, &remote, |id, path| {
-            merge_snapshot_file(
-                &repo,
-                resolved_bases.get(id).copied().or(base_commit),
-                parent,
-                &export,
-                [&base, &local, &remote],
-                id,
-                path,
-            )
-        })?;
         self.record_conflicts(&plan, &local, &remote, base_commit, parent)?;
         let changes = summarize(&plan, &local, &remote);
         if !plan.conflicts.is_empty() {
-            let _ = fs::remove_dir_all(&export);
             return Ok(SyncRunResult {
                 status: "conflicts".to_string(),
                 commit: config.last_synced_commit,
@@ -556,9 +595,9 @@ impl<'a> DeviceSyncService<'a> {
             });
         }
         // Recheck before publishing: content may disappear while fetching or exporting.
-        manifest::ensure_library_content(self.store)?;
-        apply_plan_to_repository(&plan, &local, &export, &mut remote, &repo_path)?;
-        remote.write(&repo_path)?;
+        manifest::ensure_library_content(self.store, &scope)?;
+        apply_plan_to_repository(&plan, &local, export.path(), &mut remote, &repo_path)?;
+        remote.write_scoped(&repo_path, &scope)?;
         registry.record(&device);
         registry.write(&repo_path)?;
 
@@ -590,15 +629,24 @@ impl<'a> DeviceSyncService<'a> {
         } else {
             parent
         };
+        remote.skills.retain(|id, _| scope.includes(id));
         self.apply_repository_to_library(
             &remote,
             &repo_path,
             &plan.conflicts.keys().cloned().collect(),
         )?;
         self.apply_remote_deletions(&plan)?;
-        let _ = fs::remove_dir_all(&export);
         config.last_synced_commit = final_oid.map(|oid| oid.to_string());
-        self.store.save_device_sync_config(&config)?;
+        self.store.save_sync_config_with_settings(
+            &config,
+            &[
+                (
+                    scope::paused_bases_key(&config)?,
+                    serde_json::to_string(&paused_bases)?,
+                ),
+                repairs.remaining_setting()?,
+            ],
+        )?;
         self.clear_incomplete_sync(&config)?;
         self.clear_resolved_conflicts(&config)?;
         self.ingest_discovered_devices(&repo, final_oid)?;
@@ -700,14 +748,6 @@ impl<'a> DeviceSyncService<'a> {
                 .map(Some)
                 .context("DEVICE_SYNC_READ_CREDENTIAL_REQUIRED"),
         }
-    }
-
-    fn fresh_export(&self) -> Result<PathBuf> {
-        let export = self
-            .workspace_root
-            .join(format!("export-{}", Uuid::new_v4()));
-        manifest::export_library(self.store, &export)?;
-        Ok(export)
     }
 
     fn resolved_conflicts(&self) -> Result<Vec<ResolvedSyncConflict>> {
@@ -1288,71 +1328,6 @@ fn unique_skill_path_reserved(
         suffix += 1;
     }
     Ok(candidate)
-}
-
-fn reconcile_identities(
-    local: &mut SyncManifest,
-    remote: &SyncManifest,
-    local_root: &Path,
-) -> Result<Vec<(String, String)>> {
-    let mut mappings = Vec::new();
-    let mut claimed = BTreeSet::new();
-    for (remote_id, remote_skill) in &remote.skills {
-        if local.skills.contains_key(remote_id) {
-            continue;
-        }
-        let candidates = local
-            .skills
-            .iter()
-            .filter(|(local_id, local_skill)| {
-                !remote.skills.contains_key(*local_id)
-                    && !claimed.contains(*local_id)
-                    && same_portable_identity(local_skill, remote_skill)
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        if candidates.len() != 1 {
-            continue;
-        }
-        let old_id = candidates[0].clone();
-        let mut skill = local
-            .skills
-            .remove(&old_id)
-            .context("identity candidate disappeared")?;
-        skill.id = remote_id.clone();
-        let old_dir = local_root.join("skills").join(&old_id);
-        let new_dir = local_root.join("skills").join(remote_id);
-        if old_dir.exists() {
-            fs::rename(old_dir, new_dir)?;
-        }
-        local.skills.insert(remote_id.clone(), skill);
-        claimed.insert(old_id.clone());
-        mappings.push((old_id, remote_id.clone()));
-    }
-    local.write(local_root)?;
-    Ok(mappings)
-}
-
-fn same_portable_identity(
-    local: &manifest::PortableSkill,
-    remote: &manifest::PortableSkill,
-) -> bool {
-    let same_source = local.source_type == remote.source_type
-        && match (local.source_ref.as_deref(), remote.source_ref.as_deref()) {
-            (Some(local_ref), Some(remote_ref)) if local.source_type == "git" => {
-                crate::core::installer::same_sync_skill_source(
-                    local_ref,
-                    local.source_subpath.as_deref(),
-                    remote_ref,
-                    remote.source_subpath.as_deref(),
-                )
-            }
-            (Some(local_ref), Some(remote_ref)) => {
-                local_ref == remote_ref && local.source_subpath == remote.source_subpath
-            }
-            _ => false,
-        };
-    same_source || manifest::aggregate_hash(&local.files) == manifest::aggregate_hash(&remote.files)
 }
 
 fn now_ms() -> i64 {
@@ -2392,6 +2367,373 @@ mod tests {
     }
 
     #[test]
+    fn local_install_selection_survives_edits_between_picker_and_first_sync() {
+        use crate::core::runtime_paths::{RuntimePaths, RuntimeProfile};
+        let _guard = TEST_SYNC_LOCK
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let (bare, config) = seed_remote(root.path());
+        let credentials = MemoryCredentialStore::default();
+        let office = make_store(root.path(), "office", &config);
+        let home = make_store(root.path(), "home", &config);
+        let install = |store, name| {
+            let device = root.path().join(name);
+            let paths = RuntimePaths::from_roots(RuntimeProfile::Test, &device, &device);
+            let source = device.join("notes");
+            fs::create_dir_all(&source).unwrap();
+            fs::write(source.join("SKILL.md"), "shared notes").unwrap();
+            let skill =
+                crate::core::installer::install_local_skill(&paths, store, &source, None).unwrap();
+            let service = DeviceSyncService::new(
+                store,
+                &credentials,
+                device.join("workspace"),
+                paths.default_central_repo,
+            );
+            (service, skill)
+        };
+        let (a, team) = install(&office, "work");
+        let (b, personal) = install(&home, "personal");
+        assert_ne!(team.skill_id, personal.skill_id);
+        let office_tag = office.create_tag("Office").unwrap();
+        office
+            .set_skill_tags(&team.skill_id, &[office_tag.id])
+            .unwrap();
+        let home_tag = home.create_tag("Home").unwrap();
+        home.set_skill_tags(&personal.skill_id, &[home_tag.id])
+            .unwrap();
+        assert_eq!(b.scope_skills(false).unwrap()[0].tags, ["Home"]);
+        a.sync().unwrap();
+        let viewer = make_store(root.path(), "viewer", &config);
+        let remote_only = DeviceSyncService::new(
+            &viewer,
+            &credentials,
+            root.path().join("viewer-cache"),
+            root.path().join("viewer-library"),
+        );
+        assert_eq!(remote_only.scope_skills(true).unwrap()[0].tags, ["Office"]);
+        let rows = b.scope_skills(true).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tags, ["Home"]);
+        let mut cfg = config;
+        cfg.scope.mode = types::SyncScopeMode::Exclude;
+        cfg.scope.exclude.insert(rows[0].id.clone());
+        home.save_device_sync_config(&cfg).unwrap();
+        fs::write(team.central_path.join("SKILL.md"), "office notes").unwrap();
+        fs::write(personal.central_path.join("SKILL.md"), "private notes").unwrap();
+        a.sync().unwrap();
+        assert_eq!(b.scope_skills(true).unwrap().len(), 1);
+        assert_eq!(b.check().unwrap(), SyncChangeSummary::default());
+        assert_eq!(b.sync().unwrap().changes, SyncChangeSummary::default());
+        assert_eq!(
+            fs::read_to_string(personal.central_path.join("SKILL.md")).unwrap(),
+            "private notes"
+        );
+        assert_eq!(home.list_skills().unwrap().len(), 1);
+        let repo = Repository::open_bare(bare).unwrap();
+        let head = repo.refname_to_id("refs/heads/main").unwrap();
+        let manifest = git_repo::manifest_at(&repo, head).unwrap();
+        assert_eq!(manifest.skills.len(), 1);
+        let snapshot =
+            git_repo::skill_snapshot_at(&repo, head, &manifest.skills[&team.skill_id]).unwrap();
+        assert_eq!(
+            fs::read_to_string(skill_dir(snapshot.path(), &team.skill_id).join("SKILL.md"))
+                .unwrap(),
+            "office notes"
+        );
+    }
+
+    #[test]
+    fn equal_names_from_distinct_git_skills_keep_separate_scope_entries() {
+        let _guard = TEST_SYNC_LOCK
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let (_, config) = seed_remote(root.path());
+        let creds = MemoryCredentialStore::default();
+        let office = make_store(root.path(), "office", &config);
+        let home = make_store(root.path(), "home", &config);
+        let a = DeviceSyncService::new(
+            &office,
+            &creds,
+            root.path().join("wa"),
+            root.path().join("ca"),
+        );
+        let b = DeviceSyncService::new(
+            &home,
+            &creds,
+            root.path().join("wb"),
+            root.path().join("cb"),
+        );
+        // The helper uses distinct Git subpaths for these IDs.
+        add_skill_in_directory(&office, &a.central_root, "team-notes", "notes", "template");
+        add_skill_in_directory(&home, &b.central_root, "my-notes", "notes", "template");
+        a.sync().unwrap();
+        let rows = b.scope_skills(true).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|s| s.local != s.remote));
+        let mut config = home.get_device_sync_config().unwrap().unwrap();
+        config.scope.mode = types::SyncScopeMode::Exclude;
+        config.scope.exclude.insert("team-notes".into());
+        home.save_device_sync_config(&config).unwrap();
+        b.sync().unwrap();
+        assert!(home.get_skill_by_id("my-notes").unwrap().is_some());
+        assert!(home.get_skill_by_id("team-notes").unwrap().is_none());
+        let rows = b.scope_skills(true).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .any(|s| s.id == "my-notes" && s.local && s.remote));
+        assert!(rows
+            .iter()
+            .any(|s| s.id == "team-notes" && !s.local && s.remote));
+    }
+
+    #[test]
+    fn independently_installed_skill_keeps_scope_and_has_one_copy_per_device() {
+        use types::SyncScopeMode::{All, Exclude, Include};
+        let _guard = TEST_SYNC_LOCK
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner());
+        for initial_mode in [Exclude, Include, All] {
+            let root = tempfile::tempdir().unwrap();
+            let (bare, config) = seed_remote(root.path());
+            let credentials = MemoryCredentialStore::default();
+            let office = make_store(root.path(), "office", &config);
+            let home = make_store(root.path(), "home", &config);
+            let service = |store, name| {
+                DeviceSyncService::new(
+                    store,
+                    &credentials,
+                    root.path().join(format!("ws-{name}")),
+                    root.path().join(name),
+                )
+            };
+            let a = service(&office, "office");
+            let b = service(&home, "home");
+            let source = root.path().join("upstream");
+            let upstream = Repository::init(&source).unwrap();
+            fs::write(
+                source.join("SKILL.md"),
+                "---\nname: notes\ndescription: Shared notes\n---\nshared",
+            )
+            .unwrap();
+            git_repo::commit_all(&upstream, "Publish Skill", None).unwrap();
+            let install = |store: &SkillStore, central: &Path, device: &str| {
+                use crate::core::runtime_paths::{RuntimePaths, RuntimeProfile};
+                let paths = RuntimePaths::from_roots(
+                    RuntimeProfile::Test,
+                    root.path().join(format!("{device}-home")),
+                    root.path().join(format!("{device}-data")),
+                );
+                store
+                    .set_setting("central_repo_path", central.to_str().unwrap())
+                    .unwrap();
+                crate::core::installer::install_git_skill_from_selection(
+                    &paths,
+                    store,
+                    source.to_str().unwrap(),
+                    ".",
+                    Some("notes".into()),
+                    None,
+                )
+                .unwrap()
+                .skill_id
+            };
+            let repo_id = install(&office, &a.central_root, "office");
+            let home_id = install(&home, &b.central_root, "home");
+            assert_ne!(repo_id, home_id);
+            a.sync().unwrap();
+            let set_mode = |mode| {
+                let mut config = home.get_device_sync_config().unwrap().unwrap();
+                config.scope.mode = mode;
+                home.save_device_sync_config(&config).unwrap();
+            };
+            let mut draft = config.clone();
+            draft.scope.mode = initial_mode;
+            draft.scope.exclude.insert(home_id.clone());
+            if initial_mode == Include {
+                draft.scope.include.insert(home_id.clone());
+            }
+            home.save_device_sync_config(&draft).unwrap();
+            let local_file = b.central_root.join("notes/SKILL.md");
+            let office_file = a.central_root.join("notes/SKILL.md");
+            if initial_mode == Exclude {
+                fs::write(&local_file, "home private").unwrap();
+                fs::write(&office_file, "office update").unwrap();
+                a.sync().unwrap();
+            }
+            let rows = b.scope_skills(true).unwrap();
+            assert_eq!(rows.len(), 1, "scope editor must show one Skill");
+            assert!(rows[0].local && rows[0].remote);
+            assert_eq!(b.check().unwrap(), SyncChangeSummary::default());
+            assert!(
+                home.get_skill_by_id(&home_id).unwrap().is_some(),
+                "preview must not adopt an ID"
+            );
+            assert_eq!(b.sync().unwrap().status, "success");
+            // A drawer opened before scheduled synchronization still contains the old ID.
+            let mut stale = home.get_device_sync_config().unwrap().unwrap();
+            stale.scope = draft.scope.clone();
+            home.save_device_sync_config(&stale).unwrap();
+            let reopened = SkillStore::new(root.path().join("home.db"));
+            let saved = reopened.get_device_sync_config().unwrap().unwrap().scope;
+            assert!(saved.exclude.contains(&repo_id));
+            assert_eq!(saved.include.contains(&repo_id), initial_mode == Include);
+            if initial_mode == Include {
+                fs::write(&local_file, "selected home edit").unwrap();
+                assert_eq!(b.sync().unwrap().changes.updated, 1);
+                a.sync().unwrap();
+                assert_eq!(
+                    fs::read_to_string(&office_file).unwrap(),
+                    "selected home edit"
+                );
+                fs::write(&office_file, "selected office edit").unwrap();
+                a.sync().unwrap();
+                assert_eq!(b.sync().unwrap().changes.updated, 1);
+                assert_eq!(
+                    fs::read_to_string(&local_file).unwrap(),
+                    "selected office edit"
+                );
+            }
+            set_mode(Exclude);
+            fs::write(&local_file, "home private").unwrap();
+            fs::write(&office_file, "office update").unwrap();
+            a.sync().unwrap();
+            assert_eq!(b.check().unwrap(), SyncChangeSummary::default());
+            let mut scheduled = home.get_device_sync_config().unwrap().unwrap();
+            scheduled.auto_sync = true;
+            scheduled.auto_sync_schedule = Some(scheduler::SyncSchedule::Interval { minutes: 5 });
+            home.save_device_sync_config(&scheduled).unwrap();
+            assert_eq!(
+                b.sync_scheduled(&scheduled).unwrap().unwrap().changes,
+                SyncChangeSummary::default()
+            );
+            assert_eq!(fs::read_to_string(local_file).unwrap(), "home private");
+            let repo = Repository::open_bare(bare).unwrap();
+            let head = repo.refname_to_id("refs/heads/main").unwrap();
+            let manifest = git_repo::manifest_at(&repo, head).unwrap();
+            assert_eq!(manifest.skills.keys().collect::<Vec<_>>(), vec![&repo_id]);
+            let remote =
+                git_repo::skill_snapshot_at(&repo, head, &manifest.skills[&repo_id]).unwrap();
+            assert_eq!(
+                fs::read_to_string(skill_dir(remote.path(), &repo_id).join("SKILL.md")).unwrap(),
+                "office update"
+            );
+            assert_eq!(home.list_skills().unwrap().len(), 1);
+            assert_eq!(fs::read_dir(&b.central_root).unwrap().count(), 1);
+            set_mode(Include);
+            assert_eq!(b.scope_skills(false).unwrap().len(), 1);
+            assert_eq!(
+                home.get_device_sync_config()
+                    .unwrap()
+                    .unwrap()
+                    .scope
+                    .include,
+                saved.include
+            );
+        }
+    }
+
+    #[test]
+    fn selective_sync_preserves_copies_and_resumes_from_each_skills_own_baseline() {
+        use types::{SyncScope, SyncScopeMode};
+        let included = |ids| SyncScope {
+            mode: SyncScopeMode::Include,
+            include: ids,
+            ..SyncScope::default()
+        };
+        let _guard = TEST_SYNC_LOCK
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let (bare, config) = seed_remote(root.path());
+        let credentials = MemoryCredentialStore::default();
+        let office = make_store(root.path(), "office", &config);
+        let home = make_store(root.path(), "home", &config);
+        let a = DeviceSyncService::new(
+            &office,
+            &credentials,
+            root.path().join("wa"),
+            root.path().join("ca"),
+        );
+        let b = DeviceSyncService::new(
+            &home,
+            &credentials,
+            root.path().join("wb"),
+            root.path().join("cb"),
+        );
+        let save_scope = |scope| {
+            let mut config = home.get_device_sync_config().unwrap().unwrap();
+            config.scope = scope;
+            config.auto_sync = true;
+            config.auto_sync_schedule = Some(scheduler::SyncSchedule::Interval { minutes: 5 });
+            home.save_device_sync_config(&config).unwrap();
+            config
+        };
+        let remote = Repository::open_bare(bare).unwrap();
+        let head = || remote.refname_to_id("refs/heads/main").unwrap();
+        let manifest = || git_repo::manifest_at(&remote, head()).unwrap();
+        for id in ["shared", "office-only", "later"] {
+            add_skill_in_directory(&office, &a.central_root, id, id, id);
+        }
+        add_skill_in_directory(&home, &b.central_root, "private", "private", "private");
+        a.sync().unwrap();
+        let before_preview = head();
+        let rows = b.scope_skills(true).unwrap();
+        assert!(rows.iter().any(|s| s.id == "later" && s.remote && !s.local));
+        assert!(rows
+            .iter()
+            .any(|s| s.id == "private" && !s.remote && s.local));
+        assert_eq!(head(), before_preview);
+        assert!(home.get_skill_by_id("later").unwrap().is_none());
+
+        let config = save_scope(included(BTreeSet::new()));
+        assert_eq!(b.check().unwrap(), SyncChangeSummary::default());
+        b.sync_scheduled(&config).unwrap().unwrap();
+        assert!(home.get_skill_by_id("shared").unwrap().is_none());
+        assert!(!manifest().skills.contains_key("private"));
+        save_scope(included(BTreeSet::from(["shared".into()])));
+        assert_eq!(b.check().unwrap().added, 1);
+        b.sync().unwrap();
+        let shared = b.central_root.join("shared/SKILL.md");
+        assert_eq!(fs::read_to_string(&shared).unwrap(), "shared");
+        save_scope(SyncScope {
+            mode: SyncScopeMode::Exclude,
+            exclude: BTreeSet::from(["shared".into(), "private".into(), "office-only".into()]),
+            include: BTreeSet::from(["shared".into()]),
+        });
+        fs::write(&shared, "home edits").unwrap();
+        fs::write(a.central_root.join("shared/SKILL.md"), "office edits").unwrap();
+        a.sync().unwrap();
+        let shared_before = manifest().skills["shared"].clone();
+        assert_eq!(b.check().unwrap().added, 1);
+        b.sync().unwrap();
+        assert_eq!(manifest().skills["shared"], shared_before);
+        assert_eq!(fs::read_to_string(&shared).unwrap(), "home edits");
+        assert!(home.get_skill_by_id("office-only").unwrap().is_none());
+        assert!(home.get_skill_by_id("later").unwrap().is_some());
+        assert!(!manifest().skills.contains_key("private"));
+
+        save_scope(included(BTreeSet::from(["shared".into()])));
+        assert_eq!(b.check().unwrap().conflicted, 1);
+        assert_eq!(b.sync().unwrap().status, "conflicts");
+        save_scope(included(BTreeSet::new()));
+        assert!(home.list_device_sync_conflicts().unwrap().is_empty());
+        b.sync().unwrap();
+        assert_eq!(fs::read_to_string(&shared).unwrap(), "home edits");
+        assert_eq!(manifest().skills["shared"], shared_before);
+        save_scope(included(BTreeSet::from(["shared".into()])));
+        assert_eq!(b.sync().unwrap().status, "conflicts");
+        let conflict = home.list_device_sync_conflicts().unwrap().remove(0);
+        b.resolve_conflict(&conflict.id, ConflictResolution::UseRemote)
+            .unwrap();
+        b.sync().unwrap();
+        assert_eq!(fs::read_to_string(shared).unwrap(), "office edits");
+    }
+
+    #[test]
     fn text_merge_syncs_disjoint_paragraphs_and_check_does_not_modify_library() {
         let _guard = TEST_SYNC_LOCK
             .lock()
@@ -3089,6 +3431,207 @@ mod tests {
     }
 
     #[test]
+    fn divergent_local_directory_installs_conflict_instead_of_duplicating() {
+        let _guard = TEST_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let (_, config) = seed_remote(root.path());
+        let creds = MemoryCredentialStore::default();
+        let office = make_store(root.path(), "office", &config);
+        let home = make_store(root.path(), "home", &config);
+        let mut services = Vec::new();
+        for (store, id) in [(&office, "office-id"), (&home, "home-id")] {
+            let central = root.path().join(id);
+            add_skill_in_directory(store, &central, id, "wechat-cover", id);
+            let mut row = store.get_skill_by_id(id).unwrap().unwrap();
+            row.source_type = "local".into();
+            row.source_ref = Some(central.join("original").to_string_lossy().into());
+            row.source_subpath = None;
+            store.upsert_skill(&row).unwrap();
+            services.push(DeviceSyncService::new(
+                store,
+                &creds,
+                central.join("workspace"),
+                central,
+            ));
+        }
+        services[0].sync().unwrap();
+        let candidates = services[1].scope_skills(true).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].local && candidates[0].remote);
+        let preview = services[1].check().unwrap();
+        assert_eq!((preview.added, preview.conflicted), (0, 1));
+        services[1].sync().unwrap();
+        let conflict = home.list_device_sync_conflicts().unwrap().remove(0);
+        services[1]
+            .resolve_conflicts_and_sync(&[conflict.id], ConflictResolution::UseRemote)
+            .unwrap();
+        assert_eq!(home.list_skills().unwrap().len(), 1);
+        assert_eq!(
+            fs::read_to_string(services[1].central_root.join("wechat-cover/SKILL.md")).unwrap(),
+            "office-id"
+        );
+        assert_eq!(
+            services[1].sync().unwrap().changes,
+            SyncChangeSummary::default()
+        );
+    }
+
+    #[test]
+    fn legacy_directory_duplicates_keep_each_devices_installed_path_and_targets() {
+        let _guard = TEST_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for choice in [ConflictResolution::KeepLocal, ConflictResolution::UseRemote] {
+            let root = tempfile::tempdir().unwrap();
+            let (bare, config) = seed_remote(root.path());
+            let creds = MemoryCredentialStore::default();
+            let a = make_store(root.path(), "office", &config);
+            let b = make_store(root.path(), "home", &config);
+            let sa =
+                DeviceSyncService::new(&a, &creds, root.path().join("wa"), root.path().join("ca"));
+            let sb =
+                DeviceSyncService::new(&b, &creds, root.path().join("wb"), root.path().join("cb"));
+            // Publish the two different IDs found in a pre-fix repository.
+            for id in ["office-id", "home-id"] {
+                let body =
+                    format!("---\nname: wechat-shared\ndescription: Writing rules\n---\n{id}");
+                add_skill_in_directory(&a, &sa.central_root, id, id, &body);
+                let mut row = a.get_skill_by_id(id).unwrap().unwrap();
+                row.name = "wechat-shared".into();
+                row.description = None;
+                row.source_type = "local".into();
+                row.source_ref = Some(root.path().join(id).to_string_lossy().into());
+                row.source_subpath = None;
+                a.upsert_skill(&row).unwrap();
+            }
+            sa.sync().unwrap();
+            sb.sync().unwrap();
+            let mut paths = Vec::new();
+            let other = if choice == ConflictResolution::KeepLocal {
+                (&b, "home-id", "office-id")
+            } else {
+                // A third installation may have bound the very ID retired by the first device.
+                (&b, "office-id", "home-id")
+            };
+            for (store, installed, copy) in [(&a, "office-id", "home-id"), other] {
+                use crate::core::workspace::{Preset, PresetMember};
+                store
+                    .workspace_save(
+                        "preset",
+                        "writing",
+                        &Preset {
+                            id: "writing".into(),
+                            name: "Writing".into(),
+                            description: String::new(),
+                            revision: 1,
+                            members: vec![PresetMember {
+                                skill_id: installed.into(),
+                                tools: vec!["codex".into()],
+                            }],
+                        },
+                    )
+                    .unwrap();
+                let mut bound = store.get_skill_by_id(installed).unwrap().unwrap();
+                bound.source_ref = Some(root.path().join(installed).to_string_lossy().into());
+                paths.push(bound.central_path.clone());
+                store.upsert_skill(&bound).unwrap();
+                store
+                    .set_setting(&format!("device_sync.source_origin.{installed}"), "local")
+                    .unwrap();
+                let mut imported = store.get_skill_by_id(copy).unwrap().unwrap();
+                imported.source_ref = None;
+                if installed == "office-id" {
+                    imported.description = Some("Writing rules".into());
+                }
+                store.upsert_skill(&imported).unwrap();
+                store
+                    .set_setting(&format!("device_sync.source_origin.{copy}"), "imported")
+                    .unwrap();
+                for tool in ["codex", "claude-code", "cursor", "gemini"] {
+                    store
+                        .upsert_skill_target(&SkillTargetRecord {
+                            id: format!("{tool}-{installed}"),
+                            skill_id: installed.into(),
+                            tool: tool.into(),
+                            scope: "global".into(),
+                            project_path: None,
+                            target_path: root
+                                .path()
+                                .join(installed)
+                                .join(tool)
+                                .to_string_lossy()
+                                .into(),
+                            mode: "symlink".into(),
+                            status: "ok".into(),
+                            last_error: None,
+                            synced_at: None,
+                        })
+                        .unwrap();
+                }
+            }
+            let mut cfg = a.get_device_sync_config().unwrap().unwrap();
+            cfg.scope.mode = types::SyncScopeMode::Exclude;
+            cfg.scope.exclude.insert("home-id".into());
+            a.save_device_sync_config(&cfg).unwrap();
+            sa.sync().unwrap();
+            assert_eq!(a.list_skills().unwrap().len(), 2);
+            cfg.scope.mode = types::SyncScopeMode::Include;
+            cfg.scope
+                .include
+                .extend(["office-id".into(), "home-id".into()]);
+            a.save_device_sync_config(&cfg).unwrap();
+            assert_eq!(sa.check().unwrap().conflicted, 1);
+            assert_eq!(a.list_skills().unwrap().len(), 2);
+            assert_eq!(sa.sync().unwrap().status, "conflicts");
+            let conflict = a.list_device_sync_conflicts().unwrap().remove(0);
+            let types::ResolutionOutcome::Finished(result) = sa
+                .resolve_conflicts_and_sync(&[conflict.id], choice)
+                .unwrap()
+            else {
+                panic!("resolution did not complete")
+            };
+            assert_eq!(result.status, "success");
+            assert_eq!(sb.sync().unwrap().status, "success");
+            let expected = if choice == ConflictResolution::KeepLocal {
+                "office-id"
+            } else {
+                "home-id"
+            };
+            for (i, service) in [&sa, &sb].into_iter().enumerate() {
+                let rows = service.store.list_skills().unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, "home-id");
+                assert_eq!(rows[0].central_path, paths[i]);
+                let preset = service
+                    .store
+                    .workspace_get::<crate::core::workspace::Preset>("preset", "writing")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(preset.members[0].skill_id, rows[0].id);
+                assert_eq!(preset.members[0].tools, ["codex"]);
+                assert_eq!(
+                    service.store.list_skill_targets("home-id").unwrap().len(),
+                    4
+                );
+                assert_eq!(
+                    fs::read_to_string(Path::new(&rows[0].central_path).join("SKILL.md"))
+                        .unwrap()
+                        .lines()
+                        .last(),
+                    Some(expected)
+                );
+                assert_eq!(
+                    service.sync().unwrap().changes,
+                    SyncChangeSummary::default()
+                );
+            }
+            let repo = Repository::open_bare(bare).unwrap();
+            let manifest =
+                git_repo::manifest_at(&repo, repo.refname_to_id("refs/heads/main").unwrap())
+                    .unwrap();
+            assert_eq!(manifest.skills.keys().collect::<Vec<_>>(), ["home-id"]);
+        }
+    }
+
+    #[test]
     fn equivalent_git_sources_resolve_to_one_skill_on_both_devices() {
         let _guard = TEST_SYNC_LOCK
             .lock()
@@ -3592,6 +4135,219 @@ mod tests {
     }
 
     #[test]
+    fn finishing_conflicts_syncs_newly_included_skills_in_both_directions() {
+        let _guard = TEST_SYNC_LOCK
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner());
+        for (choice, fail_followup) in [
+            (ConflictResolution::UseRemote, false),
+            (ConflictResolution::KeepLocal, false),
+            (ConflictResolution::UseRemote, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (bare, config) = seed_remote(root.path());
+            let creds = MemoryCredentialStore::default();
+            let office = make_store(root.path(), "office", &config);
+            let home = make_store(root.path(), "home", &config);
+            let a = DeviceSyncService::new(
+                &office,
+                &creds,
+                root.path().join("wa"),
+                root.path().join("office"),
+            );
+            let b = DeviceSyncService::new(
+                &home,
+                &creds,
+                root.path().join("wb"),
+                root.path().join("home"),
+            );
+            for id in ["alpha", "beta", "download", "office-only"] {
+                add_skill_in_directory(&office, &a.central_root, id, id, &format!("office {id}"));
+            }
+            for id in ["alpha", "beta", "upload", "home-only"] {
+                add_skill_in_directory(&home, &b.central_root, id, id, &format!("home {id}"));
+            }
+            a.sync().unwrap();
+            let mut cfg = config.clone();
+            cfg.scope.mode = types::SyncScopeMode::Include;
+            home.save_device_sync_config(&cfg).unwrap();
+            assert_eq!(b.sync().unwrap().changes, SyncChangeSummary::default());
+            let mut cfg = home.get_device_sync_config().unwrap().unwrap();
+            cfg.scope.mode = types::SyncScopeMode::Exclude;
+            cfg.scope
+                .exclude
+                .extend(["office-only".into(), "home-only".into()]);
+            home.save_device_sync_config(&cfg).unwrap();
+
+            let interrupted = b.sync().unwrap();
+            assert_eq!(interrupted.changes.conflicted, 2);
+            assert_eq!(interrupted.changes.added, 2);
+            let ids: Vec<_> = home
+                .list_device_sync_conflicts()
+                .unwrap()
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+            if matches!(choice, ConflictResolution::KeepLocal) {
+                assert!(matches!(
+                    b.resolve_conflicts_and_sync(&ids[..1], choice).unwrap(),
+                    types::ResolutionOutcome::MoreConflicts
+                ));
+                assert!(home.get_skill_by_id("download").unwrap().is_none());
+            }
+            let remaining: Vec<_> = home
+                .list_device_sync_conflicts()
+                .unwrap()
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+            let blocked_file = b.central_root.join("upload/fixture.key");
+            if fail_followup {
+                fs::write(&blocked_file, "test fixture").unwrap();
+            }
+            let outcome = b.resolve_conflicts_and_sync(&remaining, choice).unwrap();
+            let result = match outcome {
+                types::ResolutionOutcome::Finished(result) if !fail_followup => result,
+                types::ResolutionOutcome::SyncFailed(code) if fail_followup => {
+                    assert_eq!(code, "DEVICE_SYNC_FAILURE_privateKey");
+                    assert!(home.list_device_sync_conflicts().unwrap().is_empty());
+                    assert_eq!(
+                        b.status().unwrap().last_run_status.as_deref(),
+                        Some("failed")
+                    );
+                    assert!(home.get_skill_by_id("download").unwrap().is_none());
+                    fs::remove_file(blocked_file).unwrap();
+                    b.sync().unwrap()
+                }
+                other => panic!("unexpected follow-up sync outcome: {other:?}"),
+            };
+            assert_eq!(result.status, "success");
+            assert_eq!(result.changes.added, 2);
+            assert_eq!(
+                fs::read_to_string(b.central_root.join("download/SKILL.md")).unwrap(),
+                "office download"
+            );
+            assert!(home.get_skill_by_id("office-only").unwrap().is_none());
+            let repo = Repository::open_bare(&bare).unwrap();
+            let head = repo.refname_to_id("refs/heads/main").unwrap();
+            let manifest = git_repo::manifest_at(&repo, head).unwrap();
+            assert!(
+                manifest.skills.contains_key("upload")
+                    && manifest.skills.contains_key("office-only")
+            );
+            assert!(!manifest.skills.contains_key("home-only"));
+            assert!(home.get_skill_by_id("home-only").unwrap().is_some());
+            a.sync().unwrap();
+            let expected = if matches!(choice, ConflictResolution::KeepLocal) {
+                "home alpha"
+            } else {
+                "office alpha"
+            };
+            for central in [&a.central_root, &b.central_root] {
+                assert_eq!(
+                    fs::read_to_string(central.join("alpha/SKILL.md")).unwrap(),
+                    expected
+                );
+            }
+            assert_eq!(b.sync().unwrap().changes, SyncChangeSummary::default());
+        }
+    }
+
+    #[test]
+    fn batch_resolution_validates_the_selection_and_resumes_after_partial_failure() {
+        let _guard = TEST_SYNC_LOCK
+            .lock()
+            .unwrap_or_else(|lock| lock.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let (bare, config) = seed_remote(root.path());
+        let creds = MemoryCredentialStore::default();
+        let office = make_store(root.path(), "office", &config);
+        let home = make_store(root.path(), "home", &config);
+        let a = DeviceSyncService::new(
+            &office,
+            &creds,
+            root.path().join("wa"),
+            root.path().join("office"),
+        );
+        let b = DeviceSyncService::new(
+            &home,
+            &creds,
+            root.path().join("wb"),
+            root.path().join("home"),
+        );
+        let names = ["alpha", "beta", "gamma"];
+        for name in names {
+            add_skill_in_directory(&office, &a.central_root, name, name, name);
+        }
+        a.sync().unwrap();
+        b.sync().unwrap();
+        for name in names {
+            fs::write(a.central_root.join(name).join("SKILL.md"), "office").unwrap();
+            fs::write(b.central_root.join(name).join("SKILL.md"), "home").unwrap();
+        }
+        a.sync().unwrap();
+        assert_eq!(b.sync().unwrap().changes.conflicted, 3);
+        let ids: BTreeMap<_, _> = home
+            .list_device_sync_conflicts()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.skill_id, c.id))
+            .collect();
+        let remote = Repository::open_bare(bare).unwrap();
+        let head = || remote.refname_to_id("refs/heads/main").unwrap();
+        let before = head();
+        let local = |name| fs::read_to_string(b.central_root.join(name).join("SKILL.md")).unwrap();
+        for stale in ["obsolete".to_owned(), ids["alpha"].clone()] {
+            assert!(b
+                .resolve_conflicts(
+                    &[ids["alpha"].clone(), stale],
+                    ConflictResolution::UseRemote
+                )
+                .is_err());
+            assert_eq!(home.list_device_sync_conflicts().unwrap().len(), 3);
+            assert_eq!(local("alpha"), "home");
+        }
+
+        // The existing export guard stops the second item. The third conflict was
+        // outside the confirmed snapshot, and must remain untouched.
+        let blocked_file = b.central_root.join("beta/fixture.key");
+        fs::write(&blocked_file, "test fixture").unwrap();
+        assert!(b
+            .resolve_conflicts(
+                &[ids["alpha"].clone(), ids["beta"].clone()],
+                ConflictResolution::UseRemote
+            )
+            .is_err());
+        assert_eq!(local("alpha"), "office");
+        assert_eq!(local("beta"), "home");
+        assert_eq!(local("gamma"), "home");
+        let pending = home.list_device_sync_conflicts().unwrap();
+        assert_eq!(
+            pending
+                .iter()
+                .map(|c| c.skill_id.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["beta", "gamma"])
+        );
+        fs::remove_file(blocked_file).unwrap();
+        b.resolve_conflicts(
+            &pending.into_iter().map(|c| c.id).collect::<Vec<_>>(),
+            ConflictResolution::KeepLocal,
+        )
+        .unwrap();
+        assert!(home.list_device_sync_conflicts().unwrap().is_empty());
+        assert_eq!(head(), before);
+        assert_eq!(b.sync().unwrap().status, "success");
+        a.sync().unwrap();
+        for (name, expected) in [("alpha", "office"), ("beta", "home"), ("gamma", "home")] {
+            assert_eq!(
+                fs::read_to_string(a.central_root.join(name).join("SKILL.md")).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn unresolved_conflicts_block_sync_and_baseline_advancement() {
         let _test_guard = TEST_SYNC_LOCK
             .lock()
@@ -4058,6 +4814,10 @@ mod tests {
         let central_b = root.path().join("central-b");
         let store_b = make_store(root.path(), "b", &config);
         add_skill(&store_b, &central_b, "local-one", "# One");
+        // Independent installs of the same upstream Skill have different local IDs.
+        let mut installed = store_b.get_skill_by_id("local-one").unwrap().unwrap();
+        installed.source_subpath = Some("skills/one".into());
+        store_b.upsert_skill(&installed).unwrap();
         store_b
             .upsert_skill_target(&SkillTargetRecord {
                 id: "project-target".to_string(),

@@ -61,6 +61,24 @@ pub enum ToolId {
     Windsurf,
     Moltbot,
     HermesAgent,
+    AiderDesk,
+    Autohand,
+    CodeArts,
+    CortexCode,
+    DeepAgents,
+    Firebender,
+    ForgeCode,
+    GitlabDuo,
+    GrokBuild,
+    IbmBob,
+    Lingma,
+    MiniMaxCode,
+    OhMyPi,
+    PositAssistant,
+    QoderCn,
+    RovoDev,
+    Warp,
+    Zed,
 }
 
 impl ToolId {
@@ -114,6 +132,24 @@ impl ToolId {
             ToolId::Windsurf => "windsurf",
             ToolId::Moltbot => "moltbot",
             ToolId::HermesAgent => "hermes_agent",
+            ToolId::AiderDesk => "aider_desk",
+            ToolId::Autohand => "autohand",
+            ToolId::CodeArts => "codearts_agent",
+            ToolId::CortexCode => "cortex_code",
+            ToolId::DeepAgents => "deep_agents",
+            ToolId::Firebender => "firebender",
+            ToolId::ForgeCode => "forgecode",
+            ToolId::GitlabDuo => "gitlab_duo",
+            ToolId::GrokBuild => "grok_build",
+            ToolId::IbmBob => "ibm_bob",
+            ToolId::Lingma => "lingma",
+            ToolId::MiniMaxCode => "minimax_code",
+            ToolId::OhMyPi => "oh_my_pi",
+            ToolId::PositAssistant => "posit_assistant",
+            ToolId::QoderCn => "qoder_cn",
+            ToolId::RovoDev => "rovo_dev",
+            ToolId::Warp => "warp",
+            ToolId::Zed => "zed",
         }
     }
 }
@@ -158,12 +194,36 @@ pub struct DetectedSkill {
     pub link_target: Option<PathBuf>,
 }
 
+// The desktop DTO stays unchanged. This metadata records which switches the user
+// could see when saving, so upgrading does not enable new deployment targets.
+#[derive(Serialize, Deserialize)]
+struct StoredToolConfig {
+    #[serde(flatten)]
+    config: ToolConfig,
+    #[serde(default)]
+    known_builtin_tools: Option<Vec<String>>,
+}
+
 pub fn load_tool_config(store: &SkillStore) -> Result<ToolConfig> {
     let raw = store.get_setting(TOOL_CONFIG_SETTING)?;
-    let config = raw
+    let Some(saved) = raw
         .as_deref()
-        .and_then(|value| serde_json::from_str::<ToolConfig>(value).ok())
-        .unwrap_or_default();
+        .and_then(|raw| serde_json::from_str::<StoredToolConfig>(raw).ok())
+    else {
+        return Ok(ToolConfig::default());
+    };
+    let mut config = saved.config;
+    let new_keys = match saved.known_builtin_tools {
+        Some(known) => default_tool_adapters()
+            .into_iter()
+            .map(|a| a.id.as_key())
+            .filter(|key| !known.iter().any(|saved| saved == key))
+            .collect::<Vec<_>>(),
+        None => ADDITIONAL_ADAPTERS.iter().map(|a| a.id.as_key()).collect(),
+    };
+    config
+        .disabled_builtin_tools
+        .extend(new_keys.into_iter().map(str::to_owned));
     sanitize_tool_config(config)
 }
 
@@ -172,7 +232,16 @@ pub fn save_tool_config(store: &SkillStore, config: ToolConfig) -> Result<ToolCo
     let config = sanitize_tool_config(config)?;
     ensure_enabled_custom_tool_dirs(&config)?;
     migrate_changed_custom_tool_targets(store, &previous, &config)?;
-    store.set_setting(TOOL_CONFIG_SETTING, &serde_json::to_string(&config)?)?;
+    let stored = StoredToolConfig {
+        config: config.clone(),
+        known_builtin_tools: Some(
+            default_tool_adapters()
+                .iter()
+                .map(|a| a.id.as_key().to_owned())
+                .collect(),
+        ),
+    };
+    store.set_setting(TOOL_CONFIG_SETTING, &serde_json::to_string(&stored)?)?;
     Ok(config)
 }
 
@@ -467,7 +536,7 @@ fn sanitize_tool_config(mut config: ToolConfig) -> Result<ToolConfig> {
 }
 
 pub fn default_tool_adapters() -> Vec<ToolAdapter> {
-    vec![
+    let mut adapters = vec![
         ToolAdapter {
             id: ToolId::Cursor,
             display_name: "Cursor",
@@ -801,8 +870,129 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             relative_skills_dir: ".hermes/skills",
             relative_detect_dir: ".hermes",
         },
-    ]
+    ];
+    adapters.extend_from_slice(ADDITIONAL_ADAPTERS);
+    adapters
 }
+
+const ADDITIONAL_ADAPTERS: &[ToolAdapter] = &[
+    ToolAdapter {
+        id: ToolId::AiderDesk,
+        display_name: "AiderDesk",
+        relative_skills_dir: ".aider-desk/skills",
+        relative_detect_dir: ".aider-desk",
+    },
+    ToolAdapter {
+        id: ToolId::Autohand,
+        display_name: "Autohand Code CLI",
+        relative_skills_dir: ".autohand/skills",
+        relative_detect_dir: ".autohand",
+    },
+    ToolAdapter {
+        id: ToolId::CodeArts,
+        display_name: "CodeArts Agent",
+        relative_skills_dir: ".codeartsdoer/skills",
+        relative_detect_dir: ".codeartsdoer",
+    },
+    ToolAdapter {
+        id: ToolId::CortexCode,
+        display_name: "Cortex Code",
+        relative_skills_dir: ".snowflake/cortex/skills",
+        relative_detect_dir: ".snowflake/cortex",
+    },
+    ToolAdapter {
+        id: ToolId::DeepAgents,
+        display_name: "Deep Agents",
+        relative_skills_dir: ".deepagents/agent/skills",
+        relative_detect_dir: ".deepagents",
+    },
+    ToolAdapter {
+        id: ToolId::Firebender,
+        display_name: "Firebender",
+        relative_skills_dir: ".firebender/skills",
+        relative_detect_dir: ".firebender",
+    },
+    ToolAdapter {
+        id: ToolId::ForgeCode,
+        display_name: "ForgeCode",
+        relative_skills_dir: "forge/skills",
+        relative_detect_dir: "forge/skills",
+    },
+    ToolAdapter {
+        id: ToolId::GitlabDuo,
+        display_name: "GitLab Duo CLI",
+        relative_skills_dir: ".agents/skills",
+        relative_detect_dir: if cfg!(windows) {
+            "AppData/Roaming/GitLab/duo"
+        } else {
+            ".gitlab/duo"
+        },
+    },
+    ToolAdapter {
+        id: ToolId::GrokBuild,
+        display_name: "Grok Build",
+        relative_skills_dir: ".grok/skills",
+        relative_detect_dir: ".grok",
+    },
+    ToolAdapter {
+        id: ToolId::IbmBob,
+        display_name: "IBM Bob",
+        relative_skills_dir: ".bob/skills",
+        relative_detect_dir: ".bob",
+    },
+    ToolAdapter {
+        id: ToolId::Lingma,
+        display_name: "Lingma",
+        relative_skills_dir: ".lingma/skills",
+        relative_detect_dir: ".lingma",
+    },
+    ToolAdapter {
+        id: ToolId::MiniMaxCode,
+        display_name: "MiniMax Code",
+        relative_skills_dir: ".agents/skills",
+        relative_detect_dir: ".minimax",
+    },
+    ToolAdapter {
+        id: ToolId::OhMyPi,
+        display_name: "Oh My Pi",
+        relative_skills_dir: ".omp/agent/skills",
+        relative_detect_dir: ".omp/agent",
+    },
+    ToolAdapter {
+        id: ToolId::PositAssistant,
+        display_name: "Posit Assistant",
+        relative_skills_dir: ".posit/assistant/skills",
+        relative_detect_dir: ".posit/assistant",
+    },
+    ToolAdapter {
+        id: ToolId::QoderCn,
+        display_name: "Qoder CN",
+        relative_skills_dir: ".qoder-cn/skills",
+        relative_detect_dir: ".qoder-cn",
+    },
+    ToolAdapter {
+        id: ToolId::RovoDev,
+        display_name: "Rovo Dev CLI",
+        relative_skills_dir: ".rovodev/skills",
+        relative_detect_dir: ".rovodev",
+    },
+    ToolAdapter {
+        id: ToolId::Warp,
+        display_name: "Warp",
+        relative_skills_dir: ".warp/skills",
+        relative_detect_dir: ".warp",
+    },
+    ToolAdapter {
+        id: ToolId::Zed,
+        display_name: "Zed",
+        relative_skills_dir: ".agents/skills",
+        relative_detect_dir: if cfg!(windows) {
+            "AppData/Roaming/Zed"
+        } else {
+            ".config/zed"
+        },
+    },
+];
 
 /// Tools can share the same global skills directory.
 /// Use this to coordinate UI warnings and avoid duplicate filesystem operations.
@@ -891,7 +1081,25 @@ pub fn project_relative_skills_dir(adapter: &ToolAdapter) -> &'static str {
         ToolId::Neovate => ".neovate/skills",
         ToolId::Pochi => ".pochi/skills",
         ToolId::AdaL => ".adal/skills",
-        ToolId::Copaw
+        ToolId::CortexCode => ".cortex/skills",
+        ToolId::DeepAgents => ".deepagents/skills",
+        ToolId::ForgeCode => ".forge/skills",
+        ToolId::MiniMaxCode => ".minimax/skills",
+        ToolId::OhMyPi => ".omp/skills",
+        ToolId::QoderCn => ".qoder/skills",
+        ToolId::AiderDesk
+        | ToolId::Autohand
+        | ToolId::CodeArts
+        | ToolId::Firebender
+        | ToolId::GitlabDuo
+        | ToolId::GrokBuild
+        | ToolId::IbmBob
+        | ToolId::Lingma
+        | ToolId::PositAssistant
+        | ToolId::RovoDev
+        | ToolId::Warp
+        | ToolId::Zed
+        | ToolId::Copaw
         | ToolId::OpenClaude
         | ToolId::QoderWork
         | ToolId::Clawdbot

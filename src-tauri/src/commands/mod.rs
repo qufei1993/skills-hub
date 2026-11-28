@@ -2517,6 +2517,7 @@ pub fn cancel_current_operation(cancel: State<'_, Arc<CancelToken>>) -> Result<(
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DeviceSyncConfigDto {
+    pub scope: crate::core::device_sync::types::SyncScope,
     pub visibility: crate::core::device_sync::types::RepositoryVisibility,
     pub public_upload_confirmed: bool,
     pub provider: ProviderId,
@@ -2531,6 +2532,7 @@ pub struct DeviceSyncConfigDto {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct SaveDeviceSyncConfigInput {
+    pub scope: Option<crate::core::device_sync::types::SyncScope>,
     #[serde(default)]
     pub visibility: crate::core::device_sync::types::RepositoryVisibility,
     #[serde(default)]
@@ -2555,6 +2557,7 @@ pub fn get_device_sync_config(
         .get_device_sync_config()
         .map(|config| {
             config.map(|item| DeviceSyncConfigDto {
+                scope: item.scope,
                 visibility: item.visibility,
                 public_upload_confirmed: item.public_upload_confirmed,
                 provider: item.provider,
@@ -2572,9 +2575,12 @@ pub fn get_device_sync_config(
 
 #[tauri::command]
 pub fn save_device_sync_config(
+    app: tauri::AppHandle,
     store: State<'_, SkillStore>,
     config: SaveDeviceSyncConfigInput,
 ) -> Result<DeviceSyncConfigDto, String> {
+    let _operation_lock =
+        acquire_operation_lock(&app, OperationKind::DeviceSync).map_err(format_anyhow_error)?;
     let _sync_guard =
         crate::core::device_sync::try_lock_device_sync().map_err(format_anyhow_error)?;
     if config.auto_sync && config.auto_sync_schedule.is_none() {
@@ -2632,6 +2638,10 @@ pub fn save_device_sync_config(
         .filter(|token| !token.is_empty())
         .map(str::to_string);
     let saved = DeviceSyncConfig {
+        scope: config
+            .scope
+            .or_else(|| previous.as_ref().map(|c| c.scope.clone()))
+            .unwrap_or_default(),
         visibility: config.visibility,
         public_upload_confirmed: config.public_upload_confirmed
             && config.visibility == crate::core::device_sync::types::RepositoryVisibility::Public,
@@ -2695,6 +2705,7 @@ pub fn save_device_sync_config(
             .map_err(format_anyhow_error)?;
     }
     Ok(DeviceSyncConfigDto {
+        scope: saved.scope,
         provider: saved.provider,
         remote_url: saved.remote_url,
         branch: saved.branch,
@@ -2848,6 +2859,28 @@ pub fn get_device_sync_status(
             .map_err(format_anyhow_error)?,
     );
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn list_device_sync_scope_skills(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    refresh_remote: bool,
+) -> Result<Vec<crate::core::device_sync::types::ScopeSkill>, String> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation_lock = if refresh_remote {
+            Some(acquire_operation_lock(&app, OperationKind::DeviceSync)?)
+        } else {
+            None
+        };
+        let (workspace, central) = device_sync_paths(&app, &store)?;
+        DeviceSyncService::new(&store, &SystemCredentialStore, workspace, central)
+            .scope_skills(refresh_remote)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(crate::core::device_sync::errors::format_error)
 }
 
 #[tauri::command]
@@ -3055,6 +3088,25 @@ pub async fn resolve_device_sync_conflict(
     .await
     .map_err(|err| err.to_string())?
     .map_err(format_anyhow_error)
+}
+
+#[tauri::command]
+pub async fn resolve_device_sync_conflicts(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    conflict_ids: Vec<String>,
+    resolution: ConflictResolution,
+) -> Result<crate::core::device_sync::types::ResolutionOutcome, String> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation_lock = acquire_operation_lock(&app, OperationKind::DeviceSync)?;
+        let (workspace, central) = device_sync_paths(&app, &store)?;
+        DeviceSyncService::new(&store, &SystemCredentialStore, workspace, central)
+            .resolve_conflicts_and_sync(&conflict_ids, resolution)
+    })
+    .await
+    .map_err(|_| "DEVICE_SYNC_FAILURE_unknown".to_string())?
+    .map_err(crate::core::device_sync::errors::format_error)
 }
 
 #[tauri::command]

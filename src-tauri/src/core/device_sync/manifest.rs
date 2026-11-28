@@ -73,7 +73,9 @@ impl SyncManifest {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut manifest: Self =
             serde_json::from_slice(bytes).context("decode device sync manifest")?;
-        for skill in manifest.skills.values_mut() {
+        for (id, skill) in &mut manifest.skills {
+            validate_skill_id(id)?;
+            anyhow::ensure!(*id == skill.id, "inconsistent sync skill id");
             let file_count = skill.files.len();
             skill
                 .files
@@ -87,14 +89,34 @@ impl SyncManifest {
     }
 
     pub fn write(&self, root: &Path) -> Result<()> {
+        self.write_scoped(root, &super::types::SyncScope::default())
+    }
+
+    pub(super) fn write_scoped(&self, root: &Path, scope: &super::types::SyncScope) -> Result<()> {
         let path = root.join(MANIFEST_PATH);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let bytes = serde_json::to_vec_pretty(self)?;
+        let bytes = if scope.mode == super::types::SyncScopeMode::All || !path.exists() {
+            serde_json::to_vec_pretty(self)?
+        } else {
+            // Decoding normalizes legacy records. Preserve excluded entries in their original format.
+            let mut previous: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            let skills = previous["skills"]
+                .as_object_mut()
+                .context("invalid device sync manifest skills")?;
+            skills.retain(|id, _| !scope.includes(id));
+            for (id, skill) in self.skills.iter().filter(|(id, _)| scope.includes(id)) {
+                skills.insert(id.clone(), serde_json::to_value(skill)?);
+            }
+            serde_json::to_vec_pretty(&previous)?
+        };
         fs::write(&path, bytes).with_context(|| format!("write {:?}", path))?;
         fs::write(root.join(FORMAT_PATH), b"{\n  \"formatVersion\": 1\n}\n")?;
-        for skill in self.skills.values() {
+        for (id, skill) in &self.skills {
+            if !scope.includes(id) {
+                continue;
+            }
             let metadata_path = root.join("skills").join(&skill.id).join("skill.json");
             if let Some(parent) = metadata_path.parent() {
                 fs::create_dir_all(parent)?;
@@ -130,8 +152,15 @@ impl SyncManifest {
     }
 }
 
-pub(super) fn ensure_library_content(store: &SkillStore) -> Result<()> {
-    for skill in store.list_skills()? {
+pub(super) fn ensure_library_content(
+    store: &SkillStore,
+    scope: &super::types::SyncScope,
+) -> Result<()> {
+    for skill in store
+        .list_skills()?
+        .into_iter()
+        .filter(|s| scope.includes(&s.id))
+    {
         ensure_skill_content(&skill)?;
     }
     Ok(())
@@ -147,14 +176,34 @@ fn ensure_skill_content(skill: &SkillRecord) -> Result<()> {
 }
 
 pub fn export_library(store: &SkillStore, destination: &Path) -> Result<SyncManifest> {
-    ensure_library_content(store)?;
+    ensure_library_content(store, &super::types::SyncScope::default())?;
+    export_scoped_library(
+        store,
+        store.list_skills()?,
+        destination,
+        &super::types::SyncScope::default(),
+        &BTreeMap::new(),
+    )
+}
+
+pub(super) fn export_scoped_library(
+    store: &SkillStore,
+    records: Vec<SkillRecord>,
+    destination: &Path,
+    scope: &super::types::SyncScope,
+    mappings: &BTreeMap<String, String>,
+) -> Result<SyncManifest> {
     fs::create_dir_all(destination)?;
     let mut manifest = SyncManifest::empty();
-    for skill in store.list_skills()? {
+    for skill in records {
+        let id = mappings.get(&skill.id).unwrap_or(&skill.id).clone();
+        if !scope.includes(&id) {
+            continue;
+        }
         ensure_skill_content(&skill)?;
-        let target = skill_dir(destination, &skill.id);
-        let portable = export_skill(store, skill, &target)?;
-        manifest.skills.insert(portable.id.clone(), portable);
+        let mut portable = export_skill(store, skill, &skill_dir(destination, &id))?;
+        portable.id = id.clone();
+        manifest.skills.insert(id, portable);
     }
     manifest.write(destination)?;
     Ok(manifest)
@@ -199,6 +248,14 @@ pub(super) fn export_skill(
     strip_local_source(&mut portable);
     portable.content_hash = portable_hash(&portable);
     Ok(portable)
+}
+
+pub(super) fn validate_skill_id(id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\', ':']),
+        "unsafe sync skill id"
+    );
+    Ok(())
 }
 
 pub fn skill_dir(root: &Path, skill_id: &str) -> PathBuf {
@@ -363,11 +420,26 @@ pub(crate) fn prepare_library_directory(
 }
 
 pub fn hash_files(root: &Path) -> Result<BTreeMap<String, String>> {
+    hash_files_filtered(root, |_| true)
+}
+
+pub(super) fn identity_files(root: &Path) -> Result<BTreeMap<String, String>> {
+    hash_files_filtered(root, |entry| entry.depth() == 0 || !is_ignored(entry))
+}
+
+fn hash_files_filtered(
+    root: &Path,
+    include: impl FnMut(&DirEntry) -> bool,
+) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     if !root.exists() {
         return Ok(files);
     }
-    for entry in WalkDir::new(root).follow_links(false) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(include)
+    {
         let entry = entry?;
         if !entry.file_type().is_file() {
             continue;
@@ -565,6 +637,17 @@ pub(super) fn validate_relative_path(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repository_identity_must_agree_with_the_manifest_key_and_fit_one_directory() {
+        for (key, id) in [("saved", "different"), ("a/b", "a/b")] {
+            let raw = serde_json::json!({"format_version": 1, "skills": {key: {
+                "id": id, "name": "notes", "source_type": "local", "tags": [],
+                "content_hash": "", "files": {}
+            }}});
+            assert!(SyncManifest::decode(&serde_json::to_vec(&raw).unwrap()).is_err());
+        }
+    }
 
     #[test]
     fn decoding_legacy_local_sources_removes_machine_paths_and_normalizes_hashes() {

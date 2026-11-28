@@ -171,13 +171,7 @@ pub fn skill_snapshot_at(
     skill: &super::manifest::PortableSkill,
 ) -> Result<tempfile::TempDir> {
     use super::manifest::{hash_files, skill_dir, validate_relative_path};
-    anyhow::ensure!(
-        !skill.id.is_empty()
-            && skill.id != "."
-            && skill.id != ".."
-            && !skill.id.contains(['/', '\\', ':']),
-        "unsafe sync skill id"
-    );
+    super::manifest::validate_skill_id(&skill.id)?;
     let snapshot = tempfile::tempdir()?;
     let destination = skill_dir(snapshot.path(), &skill.id);
     std::fs::create_dir_all(&destination)?;
