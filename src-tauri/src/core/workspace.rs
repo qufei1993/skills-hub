@@ -83,6 +83,41 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn remap_preset_skill(conn: &Connection, old_id: &str, new_id: &str) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT payload FROM workspace_documents WHERE kind='preset'
+        AND EXISTS (SELECT 1 FROM json_each(payload,'$.members') WHERE json_extract(value,'$.skillId')=?1)")?;
+    let presets = stmt
+        .query_map([old_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for json in presets {
+        let mut preset: Preset = serde_json::from_str(&json)?;
+        if preset.members.iter().any(|m| m.skill_id == new_id) {
+            let index = preset
+                .members
+                .iter()
+                .position(|m| m.skill_id == old_id)
+                .context("preset member missing")?;
+            let previous = preset.members.remove(index);
+            let survivor = preset
+                .members
+                .iter_mut()
+                .find(|m| m.skill_id == new_id)
+                .context("preset member missing")?;
+            for tool in previous.tools {
+                if !survivor.tools.contains(&tool) {
+                    survivor.tools.push(tool);
+                }
+            }
+        } else if let Some(member) = preset.members.iter_mut().find(|m| m.skill_id == old_id) {
+            member.skill_id = new_id.into();
+        }
+        preset.revision += 1;
+        conn.execute("UPDATE workspace_documents SET payload=?1, updated_at=?2 WHERE kind='preset' AND id=?3",
+            params![serde_json::to_string(&preset)?, chrono::Utc::now().timestamp_millis(), preset.id])?;
+    }
+    Ok(())
+}
+
 impl SkillStore {
     pub(crate) fn workspace_save<T: Serialize>(
         &self,

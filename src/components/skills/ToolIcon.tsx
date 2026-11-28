@@ -28,6 +28,24 @@ import zaiLogo from '@lobehub/icons-static-svg/icons/zai.svg'
 import zencoderLogo from '@lobehub/icons-static-svg/icons/zencoder-color.svg'
 import kimiCodeLogo from '../../assets/kimi-code-icon.png'
 
+import aiderDeskLogo from '../../assets/tool-icons/aider-desk.png'
+import autohandLogo from '../../assets/tool-icons/autohand.svg'
+import codeartsAgentLogo from '../../assets/tool-icons/codearts-agent.png'
+import cortexCodeLogo from '../../assets/tool-icons/cortex-code.svg'
+import deepAgentsLogo from '../../assets/tool-icons/deep-agents.svg'
+import firebenderLogo from '../../assets/tool-icons/firebender.svg'
+import forgecodeLogo from '../../assets/tool-icons/forgecode.svg'
+import gitlabDuoLogo from '../../assets/tool-icons/gitlab-duo.svg'
+import grokBuildLogo from '@lobehub/icons-static-svg/icons/grok.svg'
+import ibmBobLogo from '../../assets/tool-icons/ibm-bob.svg'
+import lingmaLogo from '../../assets/tool-icons/lingma.png'
+import minimaxCodeLogo from '@lobehub/icons-static-svg/icons/minimax-color.svg'
+import ohMyPiLogo from '../../assets/tool-icons/oh-my-pi.svg'
+import positAssistantLogo from '../../assets/tool-icons/posit-assistant.svg'
+import rovoDevLogo from '../../assets/tool-icons/rovo-dev.svg'
+import warpLogo from '../../assets/tool-icons/warp.png'
+import zedLogo from '../../assets/tool-icons/zed.png'
+
 type ToolIconProps = {
   toolKey: string
   label: string
@@ -36,6 +54,23 @@ type ToolIconProps = {
 }
 
 const logoByToolKey: Record<string, string> = {
+  aider_desk: aiderDeskLogo,
+  autohand: autohandLogo,
+  codearts_agent: codeartsAgentLogo,
+  cortex_code: cortexCodeLogo,
+  deep_agents: deepAgentsLogo,
+  firebender: firebenderLogo,
+  forgecode: forgecodeLogo,
+  gitlab_duo: gitlabDuoLogo,
+  grok_build: grokBuildLogo,
+  ibm_bob: ibmBobLogo,
+  lingma: lingmaLogo,
+  minimax_code: minimaxCodeLogo,
+  oh_my_pi: ohMyPiLogo,
+  posit_assistant: positAssistantLogo,
+  rovo_dev: rovoDevLogo,
+  warp: warpLogo,
+  zed: zedLogo,
   amp: ampLogo,
   antigravity: antigravityLogo,
   claude_code: claudeCodeLogo,
@@ -61,6 +96,7 @@ const logoByToolKey: Record<string, string> = {
   openhands: openHandsLogo,
   qoder: qoderLogo,
   qoderwork: qoderLogo,
+  qoder_cn: qoderLogo,
   qwen_code: qwenLogo,
   roo_code: rooCodeLogo,
   trae: traeLogo,

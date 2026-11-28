@@ -18,6 +18,8 @@ import {
   LoaderCircle,
   LockKeyhole,
   LogIn,
+  Maximize2,
+  Minimize2,
   Monitor,
   Package,
   Pencil,
@@ -29,6 +31,8 @@ import {
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import DeviceSyncScopeEditor from './DeviceSyncScopeEditor'
+import DeviceSyncBulkResolution from './DeviceSyncBulkResolution'
 import DeviceCodeCopy from './DeviceCodeCopy'
 import ToolSyncNotice from './ToolSyncNotice'
 import { SiGitee, SiGithub, SiGitlab } from 'react-icons/si'
@@ -46,12 +50,14 @@ import type {
   DeviceSyncProvider,
   DeviceSyncRemoteRepository,
   DeviceSyncRunResult,
+  DeviceSyncResolutionOutcome,
   DeviceSyncStatus,
 } from './types'
 import {
   REPOSITORY_LOAD_TIMEOUT_MS,
   getSyncFailureKind,
   buildDeviceSyncForm,
+  defaultSyncScope,
   selectSyncRepository,
   changeSyncRepositoryUrl,
   isDeviceSyncScheduleValid,
@@ -103,6 +109,7 @@ const DeviceSyncPage = ({
   const [history, setHistory] = useState<DeviceSyncHistoryEntry[]>([])
   const historyLimitRef = useRef(DEVICE_SYNC_HISTORY_PAGE_SIZE)
   const historyRequestRef = useRef(0)
+  const activityRequestRef = useRef(0)
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [devices, setDevices] = useState<DeviceSyncDevice[]>([])
   const [helpOpen, setHelpOpen] = useState<'sync' | 'connect' | null>(null)
@@ -119,7 +126,10 @@ const DeviceSyncPage = ({
   const [repositoryLoadState, setRepositoryLoadState] = useState<RepositoryLoadState>('idle')
   const [repositoryPickerOpen, setRepositoryPickerOpen] = useState(false)
   const [repositorySearch, setRepositorySearch] = useState('')
-  const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false)
+  const [settingsView, setSettingsView] = useState<'closed' | 'drawer' | 'fullscreen'>('closed')
+  const settingsDrawerOpen = settingsView !== 'closed'
+  const settingsFullscreen = settingsView === 'fullscreen'
+  const settingsSizeLabel = t(settingsFullscreen ? 'deviceSync.restoreDrawer' : 'deviceSync.expandSettings')
   const [credentialFailure, setCredentialFailure] = useState<{ kind: string; runAt?: number | null } | null>(null)
   const [resolvedCredentialFailureId, setResolvedCredentialFailureId] = useState<string | null>(null)
   const [credentialRecoveryOpen, setCredentialRecoveryOpen] = useState(false)
@@ -130,6 +140,7 @@ const DeviceSyncPage = ({
   const [expandedConflictId, setExpandedConflictId] = useState<string | null>(null)
   const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null)
   const [deviceAliasDraft, setDeviceAliasDraft] = useState('')
+  const [bulkError, setBulkError] = useState<string | null>(null)
   const [conflictSelections, setConflictSelections] = useState<Record<string, ConflictResolution>>({})
   const repositoryRequestRef = useRef(0)
   const activeRepositoryRequestRef = useRef<{
@@ -273,6 +284,7 @@ const DeviceSyncPage = ({
 
   const refreshSyncActivity = useCallback(async () => {
     if (!isTauri) return
+    const request = ++activityRequestRef.current
     const historyRequest = ++historyRequestRef.current
     const [nextStatus, nextDevices, nextHistory, nextConflicts] = await Promise.all([
       invoke<DeviceSyncStatus>('get_device_sync_status'),
@@ -280,11 +292,13 @@ const DeviceSyncPage = ({
       invoke<DeviceSyncHistoryEntry[]>('get_device_sync_history', { limit: historyLimitRef.current }),
       invoke<DeviceSyncConflict[]>('get_device_sync_conflicts'),
     ])
+    if (request !== activityRequestRef.current) return
+    setBulkError(current => current === 'refresh' || !nextConflicts.length ? null : current)
     setStatus(nextStatus)
     setDevices(nextDevices)
     if (historyRequest === historyRequestRef.current) setHistory(nextHistory)
     setConflicts(nextConflicts)
-    setExpandedConflictId((current) => current ?? nextConflicts[0]?.id ?? null)
+    setExpandedConflictId(current => nextConflicts.some(c => c.id === current) ? current : nextConflicts[0]?.id ?? null)
     onConflictCountChange(nextConflicts.length)
   }, [isTauri, onConflictCountChange])
 
@@ -328,7 +342,7 @@ const DeviceSyncPage = ({
       settingsCloseButtonRef.current?.focus()
     }
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSettingsDrawerOpen(false)
+      if (event.key === 'Escape') setSettingsView((view) => view === 'fullscreen' ? 'drawer' : 'closed')
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
@@ -429,7 +443,7 @@ const DeviceSyncPage = ({
     }
   }
 
-  const save = () => {
+  const save = (chooseBeforeSync = false) => {
     if (form.remoteUrl.startsWith('https://') && form.visibility === 'unknown') {
       toast.error(t('deviceSync.visibilityUnknownHelp'))
       return
@@ -443,9 +457,10 @@ const DeviceSyncPage = ({
       return
     }
     const isFirstConnection = config === null
-    return runAction(isFirstConnection ? 'initial-sync' : 'save', async () => {
+    return runAction(isFirstConnection && !chooseBeforeSync ? 'initial-sync' : 'save', async () => {
       const saved = await invoke<DeviceSyncConfigDto>('save_device_sync_config', {
         config: {
+          scope: chooseBeforeSync ? { ...defaultSyncScope, mode: 'include' } : form.scope,
           provider: form.provider,
           remote_url: form.remoteUrl,
           branch: form.branch,
@@ -460,7 +475,13 @@ const DeviceSyncPage = ({
         },
       })
       setConfig(saved)
+      setPreview(null)
       setForm((current) => ({ ...current, token: '' }))
+      if (chooseBeforeSync) {
+        await load()
+        setSettingsView('drawer')
+        return
+      }
       if (isFirstConnection) {
         const result = await invoke<DeviceSyncRunResult>('run_device_sync')
         await onSkillsChanged()
@@ -472,7 +493,7 @@ const DeviceSyncPage = ({
       }
       await load({ refreshRepositories: false })
       setRepositoryPickerOpen(false)
-      setSettingsDrawerOpen(false)
+      setSettingsView('closed')
       toast.success(t(isFirstConnection ? 'deviceSync.setupComplete' : 'deviceSync.saved'))
     })
   }
@@ -576,17 +597,35 @@ const DeviceSyncPage = ({
       }
     })
 
-  const resolve = (id: string, resolution: ConflictResolution) =>
-    runAction(id, async () => {
-      await invoke('resolve_device_sync_conflict', { conflictId: id, resolution })
-      setConflictSelections((current) => {
-        const next = { ...current }
-        delete next[id]
-        return next
-      })
-      await Promise.all([load({ refreshRepositories: false }), onSkillsChanged()])
-      toast.success(t('deviceSync.conflictResolved'))
-    })
+  const resolve = (conflictIds: string[], resolution: ConflictResolution) => runAction('resolve', async () => {
+    ++activityRequestRef.current
+    setBulkError(null)
+    setPreview(null)
+    try {
+      const outcome = await invoke<DeviceSyncResolutionOutcome>('resolve_device_sync_conflicts', { conflictIds, resolution })
+      const resolved = new Set(conflictIds)
+      setConflicts(current => current.filter(conflict => !resolved.has(conflict.id)))
+      setConflictSelections(current => Object.fromEntries(Object.entries(current).filter(([id]) => !resolved.has(id))))
+      if (outcome.state === 'more_conflicts') {
+        toast.success(t('deviceSync.conflictResolved'))
+      } else if (outcome.state === 'sync_failed') {
+        toast.error(t('deviceSync.resumeFailed') + ' ' + t(`deviceSync.failureReasons.${getSyncFailureKind(outcome.result)}`))
+      } else if (outcome.result.status === 'conflicts') {
+        toast.warning(t('deviceSync.syncNeedsResolution'))
+      } else {
+        setCentralContentFailure(null)
+        setCredentialFailure(null)
+        toast.success(t('deviceSync.syncComplete'))
+      }
+    } catch (error) {
+      setBulkError(getSyncFailureKind(String(error)))
+    } finally {
+      // A partial resolution can change the library even if the sync did not finish.
+      const [activity, library] = await Promise.allSettled([refreshSyncActivity(), onSkillsChanged()])
+      if (activity.status === 'rejected') setBulkError('refresh')
+      if (library.status === 'rejected') toast.error(t('deviceSync.bulkRefreshFailed'))
+    }
+  })
 
   const editDeviceAlias = (device: DeviceSyncDevice) => {
     setEditingDeviceId(device.id)
@@ -619,7 +658,7 @@ const DeviceSyncPage = ({
       setRepositoryLoadState('idle')
       setRepositoryPickerOpen(false)
       setRepositorySearch('')
-      setSettingsDrawerOpen(false)
+      setSettingsView('closed')
       setForm(buildDeviceSyncForm())
       onConflictCountChange(0)
       toast.success(t('deviceSync.disconnected'))
@@ -628,7 +667,7 @@ const DeviceSyncPage = ({
   const changes = preview
   const working = busy !== null
   const synchronizationInProgress =
-    busy === 'sync' || busy === 'initial-sync' || status?.is_running === true
+    busy === 'sync' || busy === 'resolve' || busy === 'initial-sync' || status?.is_running === true
   const controls = getDeviceSyncControls({
     configured: config !== null,
     busy: working || synchronizationInProgress,
@@ -710,7 +749,7 @@ const DeviceSyncPage = ({
     setRepositoryPickerOpen(false)
     setRepositorySearch('')
     setCredentialRecoveryOpen(false)
-    setSettingsDrawerOpen(true)
+    setSettingsView('drawer')
   }
 
   const latestFailure = history[0]?.status === 'failed' && history[0]?.finished_at === status?.last_run_at && status?.last_run_status === 'failed' ? getSyncFailureKind(history[0].error) : null
@@ -747,7 +786,7 @@ const DeviceSyncPage = ({
         {experience.mode === 'dashboard' ? (
           <section className={`device-sync-status-strip ${experience.syncState}`}>
             <div className="device-sync-status-copy">
-              {experience.syncState === 'syncing' ? <LoaderCircle className="spin" size={24} /> : ['conflicts', 'changes', 'failed'].includes(experience.syncState) ? <AlertTriangle size={24} /> : <CheckCircle2 size={24} />}
+              {experience.syncState === 'syncing' ? <LoaderCircle className="spin" size={24} /> : ['conflicts', 'changes', 'failed'].includes(experience.syncState) ? <AlertTriangle size={24} /> : experience.syncState === 'ready' ? <Cloud size={24} /> : <CheckCircle2 size={24} />}
               <span>
                 <span className="device-sync-status-title">
                   <strong>{t(experience.syncState === 'healthy' && status?.last_run_status === 'unchanged' ? 'deviceSync.confirmedInSync' : `deviceSync.visualState.${experience.syncState}`, { count: conflicts.length })}</strong>
@@ -883,7 +922,7 @@ const DeviceSyncPage = ({
                 <p>{t('deviceSync.localOnlyNote')}</p>
               </div>
             </div>
-            {form.remoteUrl ? <div className="device-sync-panel-actions"><span><Cloud size={14} />{t('deviceSync.otherDeviceSyncNote')}</span><button className="btn btn-primary" type="button" disabled={!controls.canSave} onClick={save}>{busy === 'initial-sync' ? <LoaderCircle className="spin" size={15} /> : <Cloud size={15} />}{t('deviceSync.startSync')}</button></div> : null}
+            {form.remoteUrl ? <div className="device-sync-panel-actions"><span><Cloud size={14} />{t('deviceSync.otherDeviceSyncNote')}</span><button className="btn btn-secondary" type="button" disabled={!controls.canSave} onClick={() => save(true)}>{t('deviceSync.chooseBeforeSync')}</button><button className="btn btn-primary" type="button" disabled={!controls.canSave} onClick={() => save()}>{busy === 'initial-sync' ? <LoaderCircle className="spin" size={15} /> : <Cloud size={15} />}{t('deviceSync.startSync')}</button></div> : null}
           </section>
         ) : (
           <>
@@ -915,20 +954,52 @@ const DeviceSyncPage = ({
                 )) : <p className="device-sync-empty">{t('deviceSync.noHistory')}</p>}
                 {(historyLimitRef.current < DEVICE_SYNC_HISTORY_LIMIT && history.length >= historyLimitRef.current) || loadingHistory ? <button className="btn btn-secondary device-sync-history-more" type="button" disabled={loadingHistory} onClick={loadMoreHistory}>{loadingHistory ? <LoaderCircle className="spin" size={15} /> : null}{t('deviceSync.loadMoreHistory')}</button> : null}
               </div> : null}
-              {activityTab === 'conflicts' ? <div className="device-sync-conflicts">{conflicts.length ? conflicts.map((conflict) => { const expanded = expandedConflictId === conflict.id; const selection = conflictSelections[conflict.id]; return <article key={conflict.id} className={expanded ? 'expanded' : ''}><button className="device-sync-conflict-summary" type="button" onClick={() => setExpandedConflictId(expanded ? null : conflict.id)}>{expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}<Package size={17} /><strong>{conflict.skill_name}</strong><span>{t(conflict.base_commit ? 'deviceSync.sameFilesChanged' : 'deviceSync.missingCommonBaseline')}</span><em>{t('deviceSync.conflictFiles', { count: conflict.files.length })}</em></button>{expanded ? <div className="device-sync-conflict-detail"><div className="device-sync-conflict-files">{conflict.files.map((file) => <code key={file}>{file}</code>)}</div><div className="device-sync-resolution-options">{(['keep_local', 'use_remote'] as ConflictResolution[]).map((resolution) => <button key={resolution} className={selection === resolution ? 'selected' : ''} type="button" onClick={() => setConflictSelections((current) => ({ ...current, [conflict.id]: resolution }))}><span><strong>{t(`deviceSync.resolution.${resolution}.title`)}</strong></span><small>{t(`deviceSync.resolution.${resolution}.help`)}</small></button>)}</div><div className="device-sync-conflict-footer"><span><ShieldCheck size={14} />{t('deviceSync.conflictSafetyNote')}</span><button className="btn btn-primary" type="button" disabled={!selection || working} onClick={() => selection && resolve(conflict.id, selection)}>{busy === conflict.id ? <LoaderCircle className="spin" size={15} /> : null}{t('deviceSync.applyResolution')}</button></div></div> : null}</article> }) : <p className="device-sync-empty">{t('deviceSync.noConflicts')}</p>}</div> : null}
+              {activityTab === 'conflicts' ? <div className="device-sync-conflicts">
+                {conflicts.length > 1 && <DeviceSyncBulkResolution
+                  key={JSON.stringify(conflicts.map(({ id }) => id).sort())}
+                  count={conflicts.length} disabled={working || synchronizationInProgress}
+                  applying={busy === 'resolve'} onApply={choice => resolve(conflicts.map(conflict => conflict.id), choice)} t={t}
+                />}
+                {bulkError && (bulkError === 'refresh' || conflicts.length > 0) && <p className="device-sync-bulk-error" role="alert">
+                  {bulkError === 'refresh' ? t('deviceSync.bulkRefreshFailed') : <>
+                    {t('deviceSync.bulkStopped')} {bulkError !== 'unknown' && t(`deviceSync.failureReasons.${bulkError}`)}
+                  </>}
+                </p>}
+                {conflicts.length ? conflicts.map((conflict) => { const expanded = expandedConflictId === conflict.id; const selection = conflictSelections[conflict.id]; return <article key={conflict.id} className={expanded ? 'expanded' : ''}><button className="device-sync-conflict-summary" type="button" onClick={() => setExpandedConflictId(expanded ? null : conflict.id)}>{expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}<Package size={17} /><strong>{conflict.skill_name}</strong><span>{t(conflict.base_commit ? 'deviceSync.sameFilesChanged' : 'deviceSync.missingCommonBaseline')}</span><em>{t('deviceSync.conflictFiles', { count: conflict.files.length })}</em></button>{expanded ? <div className="device-sync-conflict-detail"><div className="device-sync-conflict-files">{conflict.files.map((file) => <code key={file}>{file}</code>)}</div><div className="device-sync-resolution-options">{(['keep_local', 'use_remote'] as ConflictResolution[]).map((resolution) => <button key={resolution} className={selection === resolution ? 'selected' : ''} type="button" onClick={() => setConflictSelections((current) => ({ ...current, [conflict.id]: resolution }))}><span><strong>{t(`deviceSync.resolution.${resolution}.title`)}</strong></span><small>{t(`deviceSync.resolution.${resolution}.help`)}</small></button>)}</div><div className="device-sync-conflict-footer"><span><ShieldCheck size={14} />{t('deviceSync.conflictSafetyNote')}</span><button className="btn btn-primary" type="button" disabled={!selection || working} onClick={() => selection && resolve([conflict.id], selection)}>{busy === 'resolve' ? <LoaderCircle className="spin" size={15} /> : null}{t(conflicts.length === 1 ? 'deviceSync.applyAndSync' : 'deviceSync.applyResolution')}</button></div></div> : null}</article> }) : <p className="device-sync-empty">{t('deviceSync.noConflicts')}</p>}</div> : null}
             </section>
           </>
         )}
       </div>
 
       {settingsDrawerOpen && config ? (
-        <div className="device-sync-settings-layer" role="presentation" onMouseDown={() => setSettingsDrawerOpen(false)}>
-          <aside className="device-sync-settings-drawer" role="dialog" aria-modal="true" aria-labelledby="device-sync-settings-title" onMouseDown={(event) => event.stopPropagation()}>
-            <header><div><strong id="device-sync-settings-title">{t('deviceSync.syncSettings')}</strong><span>{t('deviceSync.syncSettingsHelp')}</span></div><button ref={settingsCloseButtonRef} type="button" aria-label={t('cancel')} onClick={() => setSettingsDrawerOpen(false)}><X size={18} /></button></header>
+        <div className="device-sync-settings-layer" role="presentation" onMouseDown={() => setSettingsView('closed')}>
+          <aside className={`device-sync-settings-drawer${settingsFullscreen ? ' is-fullscreen' : ''}`} role="dialog" aria-modal="true" aria-labelledby="device-sync-settings-title" onMouseDown={(event) => event.stopPropagation()}>
+            <header>
+              <div className="device-sync-settings-heading">
+                <strong id="device-sync-settings-title">{t('deviceSync.syncSettings')}</strong>
+                <span>{t('deviceSync.syncSettingsHelp')}</span>
+              </div>
+              <div className="device-sync-settings-window-actions">
+                <button type="button" className="device-sync-settings-resize" aria-label={settingsSizeLabel} title={settingsSizeLabel}
+                  onClick={() => setSettingsView(settingsFullscreen ? 'drawer' : 'fullscreen')}>
+                  {settingsFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+                </button>
+                <button ref={settingsCloseButtonRef} type="button" aria-label={t('cancel')} onClick={() => setSettingsView('closed')}><X size={18} /></button>
+              </div>
+            </header>
             <div className="device-sync-drawer-content">
               <section><h3>{t('deviceSync.connection')}</h3><div className="device-sync-settings-rows"><div><span><FolderGit2 size={16} />{t('deviceSync.provider')}</span><strong>{providerName}</strong></div><div><span><LogIn size={16} />{t('deviceSync.authorizedAccount')}</span><strong>{form.accountLogin || config.username || '—'}</strong><button type="button" disabled={working || !oauthAvailable} onClick={startAuthorization}>{t('deviceSync.reauthorize')}</button></div><div><span><FolderGit2 size={16} />{t('deviceSync.repository')}</span><strong>{repositoryDisplayName}</strong><button type="button" aria-expanded={repositoryPickerOpen} aria-controls="connected-device-sync-repositories" disabled={working} onClick={toggleRepositoryPicker}>{t(repositoryPickerOpen ? 'deviceSync.collapseRepositories' : 'deviceSync.changeRepository')}{repositoryPickerOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button></div></div>
                 {repositoryPickerOpen ? <div id="connected-device-sync-repositories" className="device-sync-repository-picker">{repositoryLoadState === 'loading' ? <div className="device-sync-repository-feedback loading"><LoaderCircle className="spin" size={16} />{t('deviceSync.loadingRepositories')}</div> : null}{repositoryLoadState === 'loaded' && repositories.length ? <>{repositories.length > 6 ? <label className="device-sync-repository-search"><Search size={15} /><input type="search" value={repositorySearch} aria-label={t('deviceSync.searchRepositories')} placeholder={t('deviceSync.searchRepositories')} onChange={(event) => setRepositorySearch(event.target.value)} /></label> : null}<div className="device-sync-inline-repositories">{filteredRepositories.map((repository) => <label key={repository.clone_url}><input type="radio" name="connected-device-sync-repository" value={repository.clone_url} checked={form.remoteUrl === repository.clone_url} onChange={(event) => selectRepository(event.target.value)} />{repository.name}</label>)}</div>{!filteredRepositories.length ? <p className="device-sync-repository-empty">{t('deviceSync.noMatchingRepositories')}</p> : null}</> : null}{repositoryLoadState === 'loaded' && !repositories.length ? <p className="device-sync-repository-empty">{t('deviceSync.noPrivateRepositories')}</p> : null}{['error', 'timeout', 'credential-error'].includes(repositoryLoadState) ? <div className="device-sync-repository-feedback error"><AlertTriangle size={16} />{repositoryErrorMessage}<button type="button" onClick={retryRepositories}>{t('deviceSync.retry')}</button></div> : null}</div> : null}
               </section>
+              {config.remote_url === form.remoteUrl.trim() && config.branch === form.branch.trim() ? (
+                <DeviceSyncScopeEditor
+                  scope={form.scope}
+                  savedScope={config.scope ?? defaultSyncScope}
+                  onChange={(scope) => setForm((current) => ({ ...current, scope }))}
+                  disabled={working || synchronizationInProgress}
+                  t={t}
+                />
+              ) : <p className="device-sync-scope-notice">{t('deviceSync.scopeRepositoryChanged')}</p>}
               <section ref={automationSectionRef} className="device-sync-automation-section" tabIndex={-1} aria-label={t('deviceSync.automation')}><h3>{t('deviceSync.automation')}</h3><div className="device-sync-drawer-options"><label><span><strong>{t('deviceSync.autoCheck')}</strong><small>{t(`deviceSync.${readAccessHelp}`)}</small></span><input type="checkbox" checked={form.autoCheck} onChange={(event) => setForm({ ...form, autoCheck: event.target.checked })} /></label><label><span><strong>{t('deviceSync.autoSync')}</strong><small>{t('deviceSync.autoSyncHelp')}</small></span><input type="checkbox" checked={form.autoSync} onChange={(event) => setForm({ ...form, autoSync: event.target.checked })} /></label></div>
                 {form.autoSync ? <div className="device-sync-schedule">
                   <div className="settings-segmented" role="group" aria-label={t('autoUpdateScheduleMode')}>
@@ -945,7 +1016,7 @@ const DeviceSyncPage = ({
               </section>
               <section><details className="device-sync-advanced" open={credentialRecoveryOpen || undefined}><summary>{t('deviceSync.advancedSettings')}</summary><p>{t('deviceSync.advancedSettingsHelp')}</p><div className="device-sync-advanced-grid"><label className="device-sync-wide"><span>{t('deviceSync.remoteUrl')}</span><input value={form.remoteUrl} onChange={(event) => setForm(changeSyncRepositoryUrl(form, event.target.value))} /></label><label><span>{t('deviceSync.branch')}</span><input value={form.branch} onChange={(event) => setForm({ ...form, branch: event.target.value })} /></label><label><span>{t('deviceSync.token')}</span><input type="password" value={form.token} placeholder={config.has_credential && recoveryFailure !== 'credentialMissing' ? t('deviceSync.tokenStored') : t('deviceSync.tokenPlaceholder')} onChange={(event) => changeToken(event.target.value)} /></label></div>{form.token.trim() ? <button className="btn btn-secondary" type="button" disabled={working || repositoryLoadState === 'loading'} onClick={retryRepositories}>{t('deviceSync.loadRepositories')}</button> : null}{visibilitySettings}</details></section>
             </div>
-            <footer><button className="btn btn-ghost device-sync-disconnect" type="button" disabled={working || synchronizationInProgress} onClick={disconnect}>{t('deviceSync.disconnect')}</button><span /><button className="btn btn-secondary" type="button" onClick={() => setSettingsDrawerOpen(false)}>{t('cancel')}</button><button className="btn btn-primary" type="button" disabled={!controls.canSave} onClick={save}>{busy === 'save' ? <LoaderCircle className="spin" size={15} /> : null}{t('deviceSync.saveChanges')}</button></footer>
+            <footer><button className="btn btn-ghost device-sync-disconnect" type="button" disabled={working || synchronizationInProgress} onClick={disconnect}>{t('deviceSync.disconnect')}</button><span /><button className="btn btn-secondary" type="button" onClick={() => setSettingsView('closed')}>{t('cancel')}</button><button className="btn btn-primary" type="button" disabled={!controls.canSave} onClick={() => save()}>{busy === 'save' ? <LoaderCircle className="spin" size={15} /> : null}{t('deviceSync.saveChanges')}</button></footer>
           </aside>
         </div>
       ) : null}

@@ -1,5 +1,6 @@
 import type {
   DeviceSyncConfigDto,
+  DeviceSyncScope,
   DeviceSyncProvider,
   DeviceSyncRemoteRepository,
   DeviceSyncSchedule,
@@ -46,7 +47,10 @@ export const classifyRepositoryLoadFailure = (error: unknown): RepositoryLoadFai
   return 'generic'
 }
 
+export const defaultSyncScope: DeviceSyncScope = { mode: 'all', include: [], exclude: [] }
+
 export type DeviceSyncFormState = {
+  scope: DeviceSyncScope
   visibility: RepositoryVisibility
   publicUploadConfirmed: boolean
   provider: DeviceSyncProvider
@@ -64,6 +68,7 @@ export type DeviceSyncFormState = {
 export const buildDeviceSyncForm = (
   config?: DeviceSyncConfigDto | null,
 ): DeviceSyncFormState => ({
+  scope: config?.scope ?? defaultSyncScope,
   visibility: config?.visibility ?? 'unknown',
   publicUploadConfirmed: config?.public_upload_confirmed ?? false,
   provider: config?.provider ?? 'github',
@@ -193,7 +198,7 @@ export const getDeviceSyncExperience = ({
 }) => {
   const connected = configured && hasRepository
   const syncing =
-    busyAction === 'sync' || busyAction === 'initial-sync' || isRunning === true
+    busyAction === 'sync' || busyAction === 'resolve' || busyAction === 'initial-sync' || isRunning === true
   return {
     mode: connected ? ('dashboard' as const) : ('setup' as const),
     setupStep: connected
@@ -208,9 +213,9 @@ export const getDeviceSyncExperience = ({
           ? ('conflicts' as const)
           : lastRunStatus === 'failed'
             ? ('failed' as const)
-            : pendingChanges > 0
+            : pendingChanges > 0 || lastRunStatus === 'conflicts' || lastRunStatus === 'resolved'
               ? ('changes' as const)
-              : ('healthy' as const)
+              : lastRunStatus ? ('healthy' as const) : ('ready' as const)
       : ('disconnected' as const),
     defaultActivity: conflictCount > 0
       ? ('conflicts' as DeviceSyncActivity)

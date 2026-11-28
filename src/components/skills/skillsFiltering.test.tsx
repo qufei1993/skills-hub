@@ -148,17 +148,34 @@ describe('My Skills filter integration', () => {
     expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('resets the old scope and search when opening a tag from management', async () => {
+  it.each(['name', 'count'])('opens only the matching Skills from a tag %s after other filters were active', async entry => {
     await setup()
     scope('Project 1')
     fireEvent.change(screen.getByPlaceholderText('Search skills...'), { target: { value: 'no match' } })
     fireEvent.click(screen.getByRole('button', { name: 'Tags 2' }))
     const row = screen.getByText('writing').closest('.tags-table-row')
     expect(row).toBeTruthy()
-    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: /writing/ }))
+    const name = entry === 'name' ? 'writing' : i18n.t('viewTaggedSkillsCount', { tag: 'writing', count: 1 })
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name }))
+    expect(screen.queryByText('project-code')).toBeNull()
     expect(screen.getByText('global-writing')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'All 2' }).getAttribute('aria-pressed')).toBe('true')
     expect((screen.getByPlaceholderText('Search skills...') as HTMLInputElement).value).toBe('')
+  })
+
+  it('opens a zero-count tag with its filter active and allows clearing it', async () => {
+    const original = invoke.getMockImplementation()!
+    invoke.mockImplementation(async command => command === 'get_tags'
+      ? [...tags, { id: 3, name: 'empty', skill_count: 0, updated_at: 0 }]
+      : original(command))
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Tags 3' }))
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('viewTaggedSkillsCount', { tag: 'empty', count: 0 }) }))
+    expect(screen.getByText('No Skills match the current filters.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('tagsSelected', { count: 1 }) }))
+    expect(screen.getByRole('button', { name: 'empty 0' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0])
+    expect(screen.getByText('global-writing')).toBeTruthy()
   })
 
   it('keeps library scopes focused on filtering and opens each Skill’s own targets', async () => {

@@ -1895,15 +1895,10 @@ function App() {
   }, [])
 
   const handleViewTag = useCallback((tagId: number) => {
-    setScopeFilter('all')
-    setProjectFilter('')
-    setSearchQuery('')
+    handleClearListFilters()
     setSelectedTagIds([tagId])
-    setIncludeUntagged(false)
-    setStatusFilter('all')
-    setSelectedToolIds([])
     setActiveView('myskills')
-  }, [])
+  }, [handleClearListFilters])
 
   const handleToggleBulkMode = useCallback(() => {
     setBulkMode((current) => {

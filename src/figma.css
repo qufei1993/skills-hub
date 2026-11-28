@@ -758,6 +758,13 @@
 .tags-side-panel .tags-review-row { margin: 0; min-height: 68px; border-style: solid; border-radius: 12px; }
 .tags-table-name { border: 0; background: transparent; padding: 0; color: var(--text-primary); font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
 .tags-table-name:hover { color: var(--accent-primary); }
+.tags-table-count {
+  justify-self: start; min-width: 28px; min-height: 30px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--accent-primary); font: inherit; font-variant-numeric: tabular-nums;
+  text-align: left; cursor: pointer;
+}
+.tags-table-count:hover { background: var(--accent-soft-bg); }
+.tags-table-count:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 .tags-table-actions { gap: 4px; }
 .tags-table-actions button { width: 30px; height: 30px; padding: 0; border-radius: 6px; display: inline-grid; place-items: center; color: var(--text-secondary); }
 

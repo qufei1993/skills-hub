@@ -146,6 +146,30 @@ describe('RecycleBinPage', () => {
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'recycleBin.title' }))
   })
 
+  it('copies only the localized phrase and waits for paste and explicit confirmation', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }))
+    try {
+      const invoke = vi.fn(async () => entries)
+      const translate = (key: string) => key === 'recycleBin.clearConfirmPhrase' ? '清空回收站' : key
+      render(<RecycleBinPage active installedTools={[]} isTauri invokeTauri={invoke} onChanged={() => undefined} t={translate} />)
+      await screen.findAllByText('wechat-article')
+      fireEvent.click(screen.getByRole('button', { name: 'recycleBin.clearAll' }))
+      fireEvent.click(screen.getByRole('button', { name: 'recycleBin.copyConfirmationPhrase' }))
+      expect(writeText).toHaveBeenCalledWith('清空回收站')
+      const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'recycleBin.clearConfirmLabel' })
+      const confirm = screen.getByRole<HTMLButtonElement>('button', { name: 'recycleBin.confirmClear' })
+      expect(document.activeElement).toBe(input)
+      expect(input.value).toBe('')
+      expect(confirm.disabled).toBe(true)
+      fireEvent.change(input, { target: { value: writeText.mock.calls[0][0] } })
+      expect(confirm.disabled).toBe(false)
+      expect(invoke.mock.calls.flat()).not.toContain('clear_recycle_bin')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('reloads the list and requires a new confirmation when the snapshot changes', async () => {
     let currentEntries = entries
     const invoke = vi.fn(async (command: string) => {

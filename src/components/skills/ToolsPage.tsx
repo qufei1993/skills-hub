@@ -2,6 +2,8 @@ import { memo, useRef, useState, type ChangeEvent } from 'react'
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronRight,
+  Search,
   ImagePlus,
   Pencil,
   Plus,
@@ -90,9 +92,15 @@ const ToolsPage = ({
   const [pendingRemoveCustomTool, setPendingRemoveCustomTool] = useState<CustomToolConfigDto | null>(null)
   const [savingCustomTool, setSavingCustomTool] = useState(false)
   const [avatarError, setAvatarError] = useState('')
-  const [showMissingTools, setShowMissingTools] = useState(false)
+  const [filter, setFilter] = useState<'enabled' | 'detected' | 'all' | 'custom'>('enabled')
+  const [search, setSearch] = useState('')
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  const [editorOpen, setEditorOpen] = useState(false)
+  const editorTriggerRef = useRef<HTMLButtonElement>(null)
+  const addButtonRef = useRef<HTMLButtonElement>(null)
+  const activeFilterRef = useRef<HTMLButtonElement>(null)
+  const avatarRequest = useRef(0)
   const avatarInputRef = useRef<HTMLInputElement>(null)
-  const customToolFormRef = useRef<HTMLElement>(null)
   const customToolNameInputRef = useRef<HTMLInputElement>(null)
   const effectiveToolConfig = toolConfig ?? {
     disabled_builtin_tools: [],
@@ -125,6 +133,7 @@ const ToolsPage = ({
     })
 
   const resetCustomToolForm = () => {
+    ++avatarRequest.current
     setEditingCustomToolKey(null)
     setCustomToolName('')
     setCustomToolAvatar(null)
@@ -144,10 +153,21 @@ const ToolsPage = ({
     setCustomToolProjectDir(tool.project_skills_dir ?? '')
     setCustomToolSyncMode(tool.sync_mode)
     setAvatarError('')
+  }
+
+  const openEditor = (trigger: HTMLButtonElement) => {
+    editorTriggerRef.current = trigger
+    setEditorOpen(true)
+    window.requestAnimationFrame(() => customToolNameInputRef.current?.focus())
+  }
+
+  const closeEditor = () => {
+    resetCustomToolForm()
+    setEditorOpen(false)
     window.requestAnimationFrame(() => {
-      customToolFormRef.current?.scrollIntoView({ block: 'nearest' })
-      customToolNameInputRef.current?.focus()
-      customToolNameInputRef.current?.select()
+      const trigger = editorTriggerRef.current
+      const target = trigger?.isConnected ? trigger : addButtonRef.current
+      target?.focus()
     })
   }
 
@@ -158,14 +178,14 @@ const ToolsPage = ({
     } else {
       disabled.add(key)
     }
-    void updateToolConfig({
+    return updateToolConfig({
       ...effectiveToolConfig,
       disabled_builtin_tools: [...disabled],
     })
   }
 
   const setCustomToolEnabled = (key: string, enabled: boolean) => {
-    void updateToolConfig({
+    return updateToolConfig({
       ...effectiveToolConfig,
       custom_tools: effectiveToolConfig.custom_tools.map((tool) =>
         tool.key === key ? { ...tool, enabled } : tool,
@@ -224,7 +244,13 @@ const ToolsPage = ({
         ...effectiveToolConfig,
         custom_tools: customTools,
       })
-      if (saved) resetCustomToolForm()
+      if (saved) {
+        if (!editingCustomToolKey) {
+          setFilter('custom')
+          setSearch('')
+        }
+        closeEditor()
+      }
     } finally {
       setSavingCustomTool(false)
     }
@@ -234,6 +260,7 @@ const ToolsPage = ({
     const file = event.currentTarget.files?.[0]
     event.currentTarget.value = ''
     if (!file) return
+    const request = ++avatarRequest.current
     setAvatarError('')
     if (!file.type.startsWith('image/')) {
       setAvatarError(t('toolManagement.avatarTypeError'))
@@ -244,9 +271,10 @@ const ToolsPage = ({
       return
     }
     try {
-      setCustomToolAvatar(await createAvatarDataUrl(file))
+      const avatar = await createAvatarDataUrl(file)
+      if (request === avatarRequest.current) setCustomToolAvatar(avatar)
     } catch {
-      setAvatarError(t('toolManagement.avatarReadError'))
+      if (request === avatarRequest.current) setAvatarError(t('toolManagement.avatarReadError'))
     }
   }
 
@@ -255,199 +283,89 @@ const ToolsPage = ({
     if (tool.is_custom) {
       return customToolsByKey.get(tool.key)?.enabled ?? tool.enabled
     }
-    return !disabledBuiltinTools.has(tool.key)
+    return toolConfig ? !disabledBuiltinTools.has(tool.key) : tool.enabled
   }
-  const primaryTools = tools.filter((tool) => tool.installed || tool.is_custom)
-  const missingTools = tools.filter((tool) => !tool.installed && !tool.is_custom)
-  const totalCount = tools.length
-  const enabledCount = tools.filter(isToolEnabled).length
-  const detectedCount = tools.filter((tool) => tool.installed).length
-  const customCount = tools.filter((tool) => tool.is_custom).length
+  const filters = [
+    { key: 'enabled', label: t('toolManagement.enabledCount'), items: tools.filter(isToolEnabled) },
+    { key: 'detected', label: t('toolManagement.detectedCount'), items: tools.filter(tool => tool.installed) },
+    { key: 'all', label: t('toolManagement.allTools'), items: tools },
+    { key: 'custom', label: t('toolManagement.customCount'), items: tools.filter(tool => tool.is_custom) },
+  ] as const
+  const term = search.trim().toLocaleLowerCase()
+  const toolName = (tool: (typeof tools)[number]) => t(`tools.${tool.key}`, { defaultValue: tool.label })
+  const visibleTools = filters.find(item => item.key === filter)!.items
+    .filter(tool => [toolName(tool), tool.label, tool.key].some(text => text.toLocaleLowerCase().includes(term)))
+    .sort((a, b) => Number(b.installed) - Number(a.installed) || toolName(a).localeCompare(toolName(b)))
 
-  const renderToolCard = (tool: (typeof tools)[number]) => {
-    const enabled = isToolEnabled(tool)
-    return (
-      <div
-        className={`tool-card${!tool.installed ? ' missing' : ''}${editingCustomToolKey === tool.key ? ' editing' : ''}`}
-        key={tool.key}
-      >
-        <div className="tool-card-head">
-          <div className="tool-card-title">
-            <ToolIcon
-              toolKey={tool.key}
-              label={tool.label}
-              avatar={tool.avatar}
-              className="tool-card-avatar"
-            />
-            <span className="tool-management-name">
-              {t(`tools.${tool.key}`, { defaultValue: tool.label })}
-            </span>
-          </div>
-          <div className="tool-management-actions">
-            <button
-              type="button"
-              className={`settings-toggle${enabled ? ' checked' : ''}`}
-              aria-pressed={enabled}
-              onClick={() => {
-                if (tool.is_custom) {
-                  setCustomToolEnabled(tool.key, !enabled)
-                } else {
-                  setBuiltinToolEnabled(tool.key, !enabled)
-                }
-              }}
-            >
-              <span className="settings-toggle-knob" />
-            </button>
-          </div>
-        </div>
-        <div className="tool-card-badges">
-          <span
-            className={`tool-management-status ${
-              tool.installed ? 'installed' : 'missing'
-            }`}
-          >
-            {tool.installed
-              ? t('toolManagement.detected')
-              : t('toolManagement.notDetected')}
-          </span>
-          {tool.is_custom ? (
-            <span className="tool-management-custom">
-              {t('toolManagement.custom')}
-            </span>
-          ) : null}
-          {tool.is_custom ? (
-            <span className="tool-management-mode">
-              {t(`toolManagement.syncModes.${tool.sync_mode ?? 'auto'}`)}
-            </span>
-          ) : null}
-        </div>
-        <div className="tool-card-path mono" title={tool.skills_dir}>
-          {tool.skills_dir}
-        </div>
-        {tool.project_skills_dir ? (
-          <div className="tool-card-path" title={tool.project_skills_dir}>
-            {t('toolManagement.projectDir', {
-              path: tool.project_skills_dir,
-            })}
-          </div>
-        ) : null}
-        {tool.is_custom ? (
-          <div className="tool-card-footer">
-            <div className="tool-card-footer-actions">
-              <button
-                type="button"
-                className="icon-btn"
-                title={t('toolManagement.editCustom')}
-                aria-label={t('toolManagement.editCustom')}
-                onClick={() => editCustomTool(tool.key)}
-                disabled={savingCustomTool}
-              >
-                <Pencil size={16} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn danger"
-                title={t('toolManagement.removeCustom')}
-                aria-label={t('toolManagement.removeCustom')}
-                onClick={() =>
-                  setPendingRemoveCustomTool(customToolsByKey.get(tool.key) ?? null)
-                }
-                disabled={savingCustomTool}
-              >
-                <Trash2 size={16} />
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-    )
+  const toggleTool = async (tool: (typeof tools)[number]) => {
+    if (savingCustomTool || !toolConfig) return
+    setSavingCustomTool(true)
+    const enabled = !isToolEnabled(tool)
+    try {
+      if (tool.is_custom) {
+        await setCustomToolEnabled(tool.key, enabled)
+      } else {
+        await setBuiltinToolEnabled(tool.key, enabled)
+      }
+    } finally {
+      setSavingCustomTool(false)
+      if (filter === 'enabled' && document.activeElement === document.body) activeFilterRef.current?.focus()
+    }
   }
 
   return (
     <div className={`tools-page${embedded ? ' embedded' : ''}`}>
-      {!embedded ? (
-        <div className="detail-header">
-          <button className="icon-btn" type="button" onClick={onBack} aria-label={t('back')}>
-            <ArrowLeft size={18} />
-          </button>
-          <div>
-            <h2>{t('toolManagement.title')}</h2>
-            <p>{t('toolManagement.pageHint')}</p>
-          </div>
-        </div>
-      ) : null}
-
       <div className="tools-page-body">
-        <div className="tools-summary-grid">
-          <div className="tools-summary-card">
-            <span>{t('toolManagement.totalCount')}</span>
-            <strong>{totalCount}</strong>
-          </div>
-          <div className="tools-summary-card">
-            <span>{t('toolManagement.enabledCount')}</span>
-            <strong>{enabledCount}</strong>
-          </div>
-          <div className="tools-summary-card">
-            <span>{t('toolManagement.detectedCount')}</span>
-            <strong>{detectedCount}</strong>
-          </div>
-          <div className="tools-summary-card">
-            <span>{t('toolManagement.customCount')}</span>
-            <strong>{customCount}</strong>
-          </div>
-        </div>
-
-        <div className="tools-content-grid">
-        <section className="tools-panel">
-          <div className="tools-panel-head">
+        <section className="tools-panel tool-catalog" hidden={editorOpen}>
+          <header className="tools-panel-head tool-catalog-heading">
             <div>
-              <h3>{t('toolManagement.builtinSection')}</h3>
+              {!embedded && <button className="icon-btn" type="button" onClick={onBack} aria-label={t('back')}><ArrowLeft size={18} /></button>}
+              <h2>{t('toolManagement.title')}</h2>
               <p>{t('toolManagement.builtinHint')}</p>
             </div>
-          </div>
-          <div className="tools-list">
-            {tools.length > 0 ? (
-              <div className="tools-card-grid">
-                {primaryTools.length > 0 ? (
-                  primaryTools.map(renderToolCard)
-                ) : (
-                  <div className="settings-helper">
-                    {t('toolManagement.noDetectedTools')}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="settings-helper">{t('detectingTools')}</div>
-            )}
-          </div>
-          {missingTools.length > 0 ? (
-            <div className="tools-missing-section">
-              <button
-                className="tools-missing-toggle"
-                type="button"
-                onClick={() => setShowMissingTools((open) => !open)}
-                aria-expanded={showMissingTools}
-              >
-                <span>
-                  {t('toolManagement.missingSection', {
-                    count: missingTools.length,
-                  })}
-                </span>
-                <ChevronDown
-                  size={16}
-                  className={showMissingTools ? 'expanded' : ''}
-                />
-              </button>
-              {showMissingTools ? (
-                <div className="tools-card-grid missing-tools-grid">
-                  {missingTools.map(renderToolCard)}
-                </div>
-              ) : null}
+            <button type="button" ref={addButtonRef} className="btn btn-secondary" disabled={savingCustomTool || !toolConfig} onClick={event => {
+              resetCustomToolForm()
+              openEditor(event.currentTarget)
+            }}><Plus size={16} />{t('toolManagement.addCustom')}</button>
+          </header>
+          <div className="tool-catalog-toolbar">
+            <div className="tool-catalog-filters" role="group" aria-label={t('toolManagement.filterTools')}>
+              {filters.map(item => <button type="button" key={item.key} ref={filter === item.key ? activeFilterRef : undefined} aria-pressed={filter === item.key} onClick={() => setFilter(item.key)}>
+                {item.label}<span>{item.items.length}</span>
+              </button>)}
             </div>
-          ) : null}
+            <label className="tool-catalog-search"><Search size={15} aria-hidden="true" />
+              <input type="search" aria-label={t('toolManagement.searchTools')} placeholder={t('toolManagement.searchTools')} value={search} onChange={event => setSearch(event.target.value)} />
+            </label>
+          </div>
+          {visibleTools.length ? <table className="tool-catalog-table">
+            <thead><tr><th scope="col">{t('toolsLabel')}</th><th scope="col">{t('toolManagement.detection')}</th><th scope="col">{t('toolManagement.enableColumn')}</th></tr></thead>
+            {visibleTools.map(tool => {
+              const name = toolName(tool)
+              const expanded = expandedKey === tool.key
+              return <tbody key={tool.key}><tr>
+                <td><div className="tool-catalog-identity">
+                  <button className="tool-catalog-disclosure" type="button" aria-expanded={expanded} aria-label={t('toolManagement.showDirectories', { name })} onClick={() => setExpandedKey(expanded ? null : tool.key)}>
+                    <ChevronRight size={14} /><ToolIcon toolKey={tool.key} label={name} avatar={tool.avatar} /><strong>{name}</strong>
+                  </button>
+                  {tool.is_custom && <div className="tool-catalog-actions">
+                    <button type="button" className="icon-btn" title={t('toolManagement.editCustom')} aria-label={t('toolManagement.editCustom')} disabled={savingCustomTool || !toolConfig} onClick={event => { editCustomTool(tool.key); openEditor(event.currentTarget) }}><Pencil size={15} /></button>
+                    <button type="button" className="icon-btn danger" title={t('toolManagement.removeCustom')} aria-label={t('toolManagement.removeCustom')} disabled={savingCustomTool || !toolConfig} onClick={() => setPendingRemoveCustomTool(customToolsByKey.get(tool.key) ?? null)}><Trash2 size={15} /></button>
+                  </div>}
+                </div></td>
+                <td><span className="tool-catalog-detection">{tool.installed ? t('toolManagement.detected') : t('toolManagement.notDetected')}</span></td>
+                <td><button type="button" className={`settings-toggle${isToolEnabled(tool) ? ' checked' : ''}`} role="switch" aria-checked={isToolEnabled(tool)} aria-label={name} disabled={savingCustomTool || !toolConfig} onClick={() => void toggleTool(tool)}><span className="settings-toggle-knob" /></button></td>
+              </tr>
+              {expanded && <tr><td colSpan={3} className="tool-catalog-detail"><dl>
+                <dt>{t('toolManagement.globalDirectory')}</dt><dd>{tool.skills_dir}</dd>
+                {tool.project_skills_dir && <><dt>{t('toolManagement.projectDirectory')}</dt><dd>{tool.project_skills_dir}</dd></>}
+                {tool.is_custom && <><dt>{t('toolManagement.syncModeLabel')}</dt><dd>{t(`toolManagement.syncModes.${tool.sync_mode ?? 'auto'}`)}</dd></>}
+              </dl></td></tr>}
+              </tbody>
+            })}
+          </table> : <p className="tool-catalog-empty" role="status">{t(!toolStatus ? 'detectingTools' : 'toolManagement.emptyView')}</p>}
         </section>
-
-        <section className="tools-panel" ref={customToolFormRef}>
+        {editorOpen && <section className="tools-panel tool-catalog-editor">
           <div className="tools-panel-head">
             <div>
               <h3>
@@ -462,7 +380,7 @@ const ToolsPage = ({
               </p>
             </div>
           </div>
-          <div className="tool-management-add tools-add-grid">
+          <fieldset className="tool-management-add tools-add-grid" disabled={savingCustomTool}>
             <div className="custom-tool-avatar-field">
               <button
                 className="custom-tool-avatar-picker"
@@ -497,6 +415,7 @@ const ToolsPage = ({
                       className="btn btn-ghost custom-tool-avatar-action"
                       type="button"
                       onClick={() => {
+                        ++avatarRequest.current
                         setCustomToolAvatar(null)
                         setAvatarError('')
                       }}
@@ -568,48 +487,15 @@ const ToolsPage = ({
                 {t(`toolManagement.syncModeHints.${customToolSyncMode}`)}
               </small>
             </label>
-            {editingCustomToolKey ? (
-              <div className="custom-tool-form-actions">
-                <button
-                  className="btn btn-secondary"
-                  type="button"
-                  onClick={resetCustomToolForm}
-                  disabled={savingCustomTool}
-                >
-                  {t('cancel')}
-                </button>
-                <button
-                  className="btn btn-primary tool-management-add-btn"
-                  type="button"
-                  onClick={() => void saveCustomTool()}
-                  disabled={
-                    savingCustomTool ||
-                    !customToolName.trim() ||
-                    !customToolSkillsDir.trim()
-                  }
-                >
-                  <Save size={16} />
-                  {t('toolManagement.saveCustom')}
-                </button>
-              </div>
-            ) : (
-              <button
-                className="btn btn-primary tool-management-add-btn"
-                type="button"
-                onClick={() => void saveCustomTool()}
-                disabled={
-                  savingCustomTool ||
-                  !customToolName.trim() ||
-                  !customToolSkillsDir.trim()
-                }
-              >
-                <Plus size={16} />
-                {t('toolManagement.addCustom')}
+            <div className="custom-tool-form-actions">
+              <button className="btn btn-secondary" type="button" onClick={closeEditor}>{t('cancel')}</button>
+              <button className="btn btn-primary" type="button" onClick={() => void saveCustomTool()} disabled={!customToolName.trim() || !customToolSkillsDir.trim()}>
+                {editingCustomToolKey ? <Save size={16} /> : <Plus size={16} />}
+                {t(editingCustomToolKey ? 'toolManagement.saveCustom' : 'toolManagement.addCustom')}
               </button>
-            )}
-          </div>
-        </section>
-        </div>
+            </div>
+          </fieldset>
+        </section>}
       </div>
       <ConfirmActionModal
         open={Boolean(pendingRemoveCustomTool)}

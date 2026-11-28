@@ -64,6 +64,114 @@ fn cli_setup_multiple_agents_requires_explicit_scope() {
         .exists());
 }
 
+#[test]
+fn expanded_catalog_deploys_to_documented_global_and_project_paths() {
+    let fixture = Fixture::new();
+    let home = fixture.root.path().join("home");
+    let project = fixture.root.path().join("example-project");
+    fs::create_dir_all(&project).unwrap();
+    let zed_config = if cfg!(windows) {
+        "AppData/Roaming/Zed"
+    } else {
+        ".config/zed"
+    };
+    let duo_config = if cfg!(windows) {
+        "AppData/Roaming/GitLab/duo"
+    } else {
+        ".gitlab/duo"
+    };
+    let targets = [
+        (
+            "aider_desk",
+            ".aider-desk",
+            ".aider-desk/skills",
+            ".aider-desk/skills",
+        ),
+        (
+            "autohand",
+            ".autohand",
+            ".autohand/skills",
+            ".autohand/skills",
+        ),
+        (
+            "codearts_agent",
+            ".codeartsdoer",
+            ".codeartsdoer/skills",
+            ".codeartsdoer/skills",
+        ),
+        (
+            "cortex_code",
+            ".snowflake/cortex",
+            ".snowflake/cortex/skills",
+            ".cortex/skills",
+        ),
+        (
+            "deep_agents",
+            ".deepagents",
+            ".deepagents/agent/skills",
+            ".deepagents/skills",
+        ),
+        (
+            "firebender",
+            ".firebender",
+            ".firebender/skills",
+            ".firebender/skills",
+        ),
+        ("forgecode", "forge/skills", "forge/skills", ".forge/skills"),
+        ("gitlab_duo", duo_config, ".agents/skills", ".agents/skills"),
+        ("grok_build", ".grok", ".grok/skills", ".grok/skills"),
+        ("ibm_bob", ".bob", ".bob/skills", ".bob/skills"),
+        ("lingma", ".lingma", ".lingma/skills", ".lingma/skills"),
+        (
+            "minimax_code",
+            ".minimax",
+            ".agents/skills",
+            ".minimax/skills",
+        ),
+        ("oh_my_pi", ".omp/agent", ".omp/agent/skills", ".omp/skills"),
+        (
+            "posit_assistant",
+            ".posit/assistant",
+            ".posit/assistant/skills",
+            ".posit/assistant/skills",
+        ),
+        ("qoder_cn", ".qoder-cn", ".qoder-cn/skills", ".qoder/skills"),
+        ("rovo_dev", ".rovodev", ".rovodev/skills", ".rovodev/skills"),
+        ("warp", ".warp", ".warp/skills", ".warp/skills"),
+        ("zed", zed_config, ".agents/skills", ".agents/skills"),
+    ];
+    fs::create_dir_all(home.join(".agents/skills")).unwrap();
+    let initial = fixture.service().list_agents().unwrap();
+    let mut deploy = vec!["skills", "deploy", "example"];
+    for (key, marker, _, _) in targets {
+        let agent = initial.agents.iter().find(|a| a.key == key).unwrap();
+        assert!(
+            !agent.detected,
+            "{key} incorrectly detected from a shared directory"
+        );
+        fs::create_dir_all(home.join(marker)).unwrap();
+        deploy.extend(["--agent", key]);
+    }
+    fixture.install("example");
+    fixture.json(&deploy, None);
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        deploy.extend(["--project", project.to_str().unwrap()]);
+        fixture.json(&deploy, None);
+    }
+    for (key, _, global, local) in targets {
+        assert!(
+            home.join(global).join("example/SKILL.md").is_file(),
+            "{key} global"
+        );
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            assert!(
+                project.join(local).join("example/SKILL.md").is_file(),
+                "{key} project"
+            );
+        }
+    }
+}
+
 impl Fixture {
     fn new() -> Self {
         let root = TempDir::new().unwrap();

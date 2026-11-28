@@ -4,8 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Added 18 built-in tool adapters, including Lingma, CodeArts Agent, MiniMax Code, GitLab Duo CLI, Grok Build, Warp, and Zed, with bundled product icons for all 18. Saved tool selections are preserved on upgrade.
+
+- Tool management opens on enabled tools, with searchable filters and expandable directory details.
+- Copy the confirmation text when emptying the recycle bin.
+- Click a Skill count on the Tags page to open My Skills filtered by that tag.
+
+- Filter the sync scope list by any of several selected tags while searching, with an option to include untagged Skills.
+- The wider sync settings drawer can expand to fill the app window while you edit.
+- Resolve multiple device sync conflicts together using either the local or repository versions.
+- Each computer can sync all Skills, exclude selected Skills, or sync only a selection. The settings identify the active mode and remember the inclusion and exclusion lists separately. Removing a Skill from the scope keeps existing local and repository copies.
+
 ### Fixed
 
+- Skills from distinct Git repositories or subpaths keep separate sync selections even when their files are identical.
+- Device sync now recognizes independently edited, same-name local directory installations and reconciles existing unbound duplicates while preserving the installed path and tool bindings.
+- Resolving the last device sync conflict now resumes the whole sync, including pending uploads and downloads.
+- Independently installed copies of the same Skill share one sync selection. Switching modes preserves checkmarks and keeps excluded content on its original device and in the repository.
 - **Desktop icon sizing**: Add consistent transparent margins to the macOS icon and desktop PNGs. Generate the master from the original SVG so repeated generation preserves the artwork size. ([#221](https://github.com/qufei1993/skills-hub/pull/221))
 
 ## [1.1.1]
