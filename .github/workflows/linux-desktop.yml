@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   package:
-    name: Linux desktop (${{ matrix.target }})
+    name: Linux ${{ matrix.bundle }} (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     env:
       CARGO_BUILD_TARGET: ${{ matrix.target }}
@@ -51,8 +51,16 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            bundle: deb
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            bundle: deb
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundle: appimage
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundle: appimage
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -67,7 +75,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          shared-key: native-${{ matrix.target }}
+          shared-key: native-${{ matrix.target }}${{ startsWith(matrix.os, 'ubuntu-22.04') && '-jammy' || '' }}
           key: release
       - name: Install Linux desktop dependencies
         run: |
@@ -80,7 +88,7 @@ jobs:
       - name: Prepare current native CLI metadata
         run: npm run cli:prepare -- --target ${{ matrix.target }}
       - name: Verify Linux CLI in a headless Ubuntu container
-        if: runner.os == 'Linux'
+        if: matrix.bundle == 'appimage'
         shell: bash
         run: bash scripts/verify-linux-cli.sh "src-tauri/binaries/skillshub-cli-${{ matrix.target }}"
       - name: Prepare disposable CI signing key
@@ -92,14 +100,14 @@ jobs:
           echo 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD=' >> "$GITHUB_ENV"
           echo "SKILLS_HUB_CLI_MANIFEST_PATH=$GITHUB_WORKSPACE/src-tauri/binaries/skillshub-cli-${{ matrix.target }}.json" >> "$GITHUB_ENV"
       - name: Build Linux desktop installers
-        run: node node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }} --bundles deb,appimage -- --bin app
+        run: node node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} -- --bin app
       - name: Stage and verify Linux desktop installers
         shell: bash
         run: |
           set -euo pipefail
           tag="v$(node -p 'require("./package.json").version')"
-          node scripts/prepare-linux-assets.mjs "src-tauri/target/${{ matrix.target }}/release/bundle" release-assets "$tag" "${{ matrix.target }}"
-          bash scripts/verify-linux-packages.sh release-assets "$tag" "${{ matrix.target }}" --install
+          node scripts/prepare-linux-assets.mjs "src-tauri/target/${{ matrix.target }}/release/bundle" release-assets "$tag" "${{ matrix.target }}" "${{ matrix.bundle }}"
+          bash scripts/verify-linux-packages.sh release-assets "$tag" "${{ matrix.target }}" "${{ matrix.bundle }}" ${{ matrix.bundle == 'deb' && '--install' || '' }}
       - name: Remove disposable signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/linux-ci.key" "$RUNNER_TEMP/linux-ci.key.pub"

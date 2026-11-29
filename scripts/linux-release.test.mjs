@@ -43,6 +43,17 @@ it('stages complete Linux installers and the unchanged installer signatures with
     assert.throws(() => api.prepareLinuxAssets({bundle,output,tag:'v0.11.0',target}))
     writeFileSync(filename,bytes)
    }
+   for (const [format, extension] of [['appimage', '.AppImage'], ['deb', '.deb']]) {
+    const isolated = path.join(root, format)
+    mkdirSync(path.join(isolated, format), {recursive:true})
+    const filename = 'Skills Hub_0.11.0' + extension
+    for (const suffix of ['', '.sig']) copyFileSync(path.join(bundle, format, filename + suffix), path.join(isolated, format, filename + suffix))
+    const options = {bundle:isolated, output:path.join(isolated, 'output'), tag:'v0.11.0', target, format}
+    api.prepareLinuxAssets(options)
+    assert.deepEqual(readdirSync(options.output).sort(), ['', '.sig'].map(suffix => `Skills-Hub-v0.11.0-Linux-${arch}${extension}${suffix}`))
+    rmSync(path.join(isolated, format, filename + '.sig'))
+    assert.throws(() => api.prepareLinuxAssets(options))
+   }
    writeFileSync(path.join(bundle,'deb/stale.deb'),'stale')
    assert.throws(() => api.prepareLinuxAssets({bundle,output,tag:'v0.11.0',target}))
    assert.throws(() => api.prepareLinuxAssets({bundle,output,tag:'../bad',target}))
@@ -116,15 +127,22 @@ it('adds download tables only to the GitHub page while updater notes contain cha
 it('packages both Linux architectures natively and verifies extracted installers before uploading', () => {
  const job = workflow.jobs['desktop-build']
  const linux = job.strategy.matrix.include.filter(row => row.target.includes('linux'))
- assert.deepEqual(linux.map(row => [row.target,row.os,row.platform]),[
-  ['x86_64-unknown-linux-gnu','ubuntu-24.04','linux-x64'],
-  ['aarch64-unknown-linux-gnu','ubuntu-24.04-arm','linux-arm64'],
+ assert.deepEqual(linux.map(row => [row.target,row.os,row.bundle,row.platform]),[
+  ['x86_64-unknown-linux-gnu','ubuntu-24.04','deb','linux-x64'],
+  ['aarch64-unknown-linux-gnu','ubuntu-24.04-arm','deb','linux-arm64'],
+  ['x86_64-unknown-linux-gnu','ubuntu-22.04','appimage','linux-x64-appimage'],
+  ['aarch64-unknown-linux-gnu','ubuntu-22.04-arm','appimage','linux-arm64-appimage'],
  ])
+ const ci = load(readFileSync(new URL('../.github/workflows/linux-desktop.yml', import.meta.url), 'utf8')).jobs.package
+ for (const { target, os, bundle } of linux) {
+  assert.ok(ci.strategy.matrix.include.some(row => row.target === target && row.os === os && row.bundle === bundle))
+ }
+ assert.equal(ci.strategy.matrix.include.length, linux.length)
  const steps = job.steps
  const build = steps.findIndex(step => step.name === 'Build Tauri App (Linux)')
  assert.ok(build >= 0)
  assert.equal(steps[build].if,"runner.os == 'Linux'")
- assert.match(steps[build].run,/--bundles deb,appimage/)
+ assert.ok(steps[build].run.includes('--bundles ${{ matrix.bundle }}'))
  const prepare = steps.findIndex(step => step.name === 'Prepare Linux Assets')
  const verify = steps.findIndex(step => step.name === 'Verify Linux installers')
  assert.ok(build < prepare && prepare < verify)
@@ -189,7 +207,7 @@ unixSmokeTest('starts each Linux package smoke test in its own desktop bus sessi
   writeExecutable('app', 'if [[ "$DBUS_SESSION_BUS_ADDRESS" != isolated-session ]]; then echo MISSING_DESKTOP_BUS >&2; exit 1; fi; touch "$SMOKE_READY"; sleep 60\n')
   writeExecutable('xdotool', 'test -f "$SMOKE_READY"\n')
   const script = readFileSync(new URL('./verify-linux-packages.sh', import.meta.url), 'utf8')
-  const smoke = script.slice(script.indexOf('smoke() {'), script.indexOf('\nsmoke "$root/image'))
+  const [smoke] = script.match(/smoke\(\) \{[\s\S]*?\nSMOKE\n\}/)
   writeFileSync(path.join(root, 'smoke.sh'), 'set -euo pipefail\nroot="$SMOKE_ROOT"\n' + smoke + '\nsmoke "$SMOKE_APP"\n')
   for (let pass = 0; pass < 2; pass++) {
    const result = spawnSync('bash', [path.join(root,'smoke.sh')], {encoding: 'utf8', timeout: 10000, env: {...process.env, PATH: bin + path.delimiter + process.env.PATH, SMOKE_ROOT: root, SMOKE_APP: path.join(bin,'app'), SMOKE_READY: path.join(root, 'ready'), DBUS_SESSION_BUS_ADDRESS: 'inherited-session'}})
