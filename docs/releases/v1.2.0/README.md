@@ -2,7 +2,7 @@
 
 [Chinese](README.zh.md)
 
-Unreleased.
+Published on November 29, 2026. [GitHub release](https://github.com/qufei1993/skills-hub/releases/tag/v1.2.0).
 
 ## Features and improvements
 

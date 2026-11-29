@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-尚未发布。
+已于 2026 年 11 月 29 日发布。[GitHub 发布页](https://github.com/qufei1993/skills-hub/releases/tag/v1.2.0)。
 
 ## 功能与优化
 
