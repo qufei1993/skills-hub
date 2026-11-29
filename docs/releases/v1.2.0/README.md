@@ -25,6 +25,7 @@ Unreleased.
 | Skills from different Git repositories or subpaths can be selected separately even when their files match. | — | [#223](https://github.com/qufei1993/skills-hub/pull/223) | — |
 | Finishing conflict resolution now also syncs pending uploads and downloads. | — | [#223](https://github.com/qufei1993/skills-hub/pull/223) | — |
 | Same-named Skills from different repositories can be installed separately, with the original name and source visible in the library. | — | [#222](https://github.com/qufei1993/skills-hub/pull/222) | — |
+| Linux x64 and ARM64 AppImages and the on-demand CLI now run on Ubuntu 22.04 (glibc 2.35). The `.deb` packages require Ubuntu 24.04 or a compatible distribution. | — | [#225](https://github.com/qufei1993/skills-hub/pull/225) | — |
 | Desktop icons now have consistent transparent margins. | — | [#221](https://github.com/qufei1993/skills-hub/pull/221) | — |
 
 See the [changelog](../../../CHANGELOG.md#120) for the full list of changes.

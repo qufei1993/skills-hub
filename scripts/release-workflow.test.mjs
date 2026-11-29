@@ -14,8 +14,8 @@ const expectedTargets = {
   'aarch64-apple-darwin': 'macos-15',
   'x86_64-apple-darwin': 'macos-15-intel',
   'x86_64-pc-windows-msvc': 'windows-2022',
-  'x86_64-unknown-linux-gnu': 'ubuntu-24.04',
-  'aarch64-unknown-linux-gnu': 'ubuntu-24.04-arm',
+  'x86_64-unknown-linux-gnu': 'ubuntu-22.04',
+  'aarch64-unknown-linux-gnu': 'ubuntu-22.04-arm',
 }
 const needs = job => typeof job.needs === 'string' ? [job.needs] : job.needs ?? []
 
@@ -55,6 +55,16 @@ it('tag release independently verifies every native target before build or publi
     assert.ok(needs(job).includes('verify'), `${name} must require all native verification jobs`)
     assert.equal(job.if, "startsWith(github.ref, 'refs/tags/v')")
   }
+})
+
+it('tests the distributable Linux CLI on the oldest supported runtime', () => {
+  const ci = load(readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'))
+  for (const row of ci.jobs['cli-native'].strategy.matrix.include.filter(row => row.target.includes('linux'))) {
+    assert.equal(row.os, expectedTargets[row.target])
+  }
+  const smoke = readFileSync(path.join(root, 'scripts/verify-linux-cli.sh'), 'utf8')
+  assert.match(smoke, /ubuntu:22\.04 /)
+  for (const command of ['version', 'doctor']) assert.ok(smoke.includes('/opt/skillshub-cli ' + command + ' --json'))
 })
 
 it('both notarization submissions gate on parsed Accepted results before stapling and asset preparation', () => {
@@ -123,7 +133,7 @@ it('release notes generate bilingual download tables from actual desktop assets'
 
 it('separates CLI and desktop builds and keeps the complete release as a draft', () => {
   assert.equal(workflow.jobs['cli-build'].strategy.matrix.include.length, 5)
-  assert.equal(workflow.jobs['desktop-build'].strategy.matrix.include.length, 5)
+  assert.equal(workflow.jobs['desktop-build'].strategy.matrix.include.length, 7)
   assert.ok(needs(workflow.jobs['desktop-build']).includes('cli-build'))
   assert.ok(needs(workflow.jobs['cli-publish']).includes('cli-build'))
   const cliSteps = workflow.jobs['cli-build'].steps

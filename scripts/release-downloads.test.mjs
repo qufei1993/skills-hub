@@ -39,9 +39,9 @@ it('groups both Linux formats by architecture and links only the available versi
  for (const language of ['en', 'zh']) {
   const table = api.renderDownloads({tag:'v0.11.0',language,assets})
   const rows = table.split('\n').filter(line => line.startsWith('| Linux |'))
-  assert.equal(rows.length,2)
+  assert.equal(rows.length,4)
   assert.match(rows[0],/Intel \/ AMD/)
-  assert.match(rows[1],/ARM64/)
+  assert.match(rows[2],/ARM64/)
   for (const name of assets.slice(0,4)) assert.ok(table.includes(`https://github.com/qufei1993/skills-hub/releases/download/v0.11.0/${name}`))
   assert.doesNotMatch(table,/\.sig|v0\.10\.1|macOS|Windows/)
  }
@@ -69,7 +69,8 @@ it('shows the Linux minimum environment for both installer formats in both langu
  for (const language of ['en','zh']) {
   const table=api.renderDownloads({tag:'v0.11.0',language,assets:['Skills-Hub-v0.11.0-Linux-x64.deb','Skills-Hub-v0.11.0-Linux-arm64.AppImage']})
   const rows=table.split('\n').filter(row=>row.startsWith('| Linux |'))
-  for (const row of rows) assert.match(row,/Ubuntu 24\.04.*glibc.*2\.39/)
+  assert.match(rows[0],/Ubuntu 24\.04.*glibc.*2\.39.*\.deb/)
+  assert.match(rows[1],/Ubuntu 22\.04.*glibc.*2\.35.*\.AppImage/)
   assert.match(table,language==='en'?/Minimum environment/:/最低环境/)
  }
 })

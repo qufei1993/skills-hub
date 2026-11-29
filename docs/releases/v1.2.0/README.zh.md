@@ -25,6 +25,7 @@
 | 来自不同 Git 仓库或子目录的 Skill，即使文件相同，也可分别设置同步范围。 | — | [#223](https://github.com/qufei1993/skills-hub/pull/223) | — |
 | 处理最后一个冲突后会继续完成待上传和下载的变更。 | — | [#223](https://github.com/qufei1993/skills-hub/pull/223) | — |
 | 来自不同仓库的同名 Skill 可分别安装，在技能库中可查看原名和来源。 | — | [#222](https://github.com/qufei1993/skills-hub/pull/222) | — |
+| Linux x64 和 ARM64 的 AppImage 和按需下载的 CLI 现可在 Ubuntu 22.04（glibc 2.35）上运行。安装 `.deb` 包仍需 Ubuntu 24.04 或兼容发行版。 | — | [#225](https://github.com/qufei1993/skills-hub/pull/225) | — |
 | 桌面图标的透明边距已统一。 | — | [#221](https://github.com/qufei1993/skills-hub/pull/221) | — |
 
 完整变更列表见[中文更新日志](../../CHANGELOG.zh.md#120)。
