@@ -69,7 +69,7 @@ it('release handoff verifies all five platform artifacts before restoring execut
 it('native jobs share target directories and caches while signing consumes verified artifacts', () => {
   for (const job of [release.jobs.verify, ci.jobs['cli-native']]) {
     assert.equal(job.env.CARGO_BUILD_TARGET, '${{ matrix.target }}')
-    assert.equal(job.steps.find(step => step.uses === 'Swatinem/rust-cache@v2').with['shared-key'], 'native-${{ matrix.target }}')
+    assert.equal(job.steps.find(step => step.uses === 'Swatinem/rust-cache@v2').with['shared-key'], "native-${{ matrix.target }}${{ startsWith(matrix.os, 'ubuntu-22.04') && '-jammy' || '' }}")
   }
   for (const job of [release.jobs.verify, release.jobs['desktop-build'], ci.jobs['cli-native']]) {
     assert.equal(job.steps.find(step => step.uses === 'Swatinem/rust-cache@v2').with.key, 'release')
@@ -78,7 +78,7 @@ it('native jobs share target directories and caches while signing consumes verif
   assert.equal(ci.jobs.rust.env.CARGO_BUILD_TARGET, 'x86_64-unknown-linux-gnu')
   assert.equal(ci.jobs.rust.steps.find(step => step.uses === 'Swatinem/rust-cache@v2').with['shared-key'], 'native-x86_64-unknown-linux-gnu')
   assert.equal(release.jobs['desktop-build'].env.CARGO_BUILD_TARGET, '${{ matrix.target }}')
-  assert.equal(release.jobs['desktop-build'].steps.find(step => step.uses === 'Swatinem/rust-cache@v2').with['shared-key'], 'native-${{ matrix.target }}')
+  assert.equal(release.jobs['desktop-build'].steps.find(step => step.uses === 'Swatinem/rust-cache@v2').with['shared-key'], "native-${{ matrix.target }}${{ startsWith(matrix.os, 'ubuntu-22.04') && '-jammy' || '' }}")
   const uploaded = release.jobs.verify.steps.find(step => step.uses === 'actions/upload-artifact@v4')
   const signing = release.jobs['cli-build'].steps
   const downloaded = signing.find(step => step.uses === 'actions/download-artifact@v4')

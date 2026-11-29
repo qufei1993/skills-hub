@@ -9,22 +9,22 @@ export function renderDownloads({ tag, assets, language }) {
     ['Windows-x64', 'Windows', zh ? 'Intel / AMD 64 位电脑' : 'Intel / AMD 64-bit PCs', ['.exe']],
     ['Linux-x64', 'Linux', zh ? 'Intel / AMD 64 位电脑' : 'Intel / AMD 64-bit PCs', ['.deb', '.AppImage']],
     ['Linux-arm64', 'Linux', zh ? 'ARM64 电脑' : 'ARM64 computers', ['.deb', '.AppImage']],
-  ].map(([platform, system, computer, extensions]) => ({
-    system, computer,
-    links: extensions.filter(extension => assets.includes(`Skills-Hub-${tag}-${platform}${extension}`)).map(extension =>
-      `[${zh ? '下载' : 'Download'} ${extension}](https://github.com/qufei1993/skills-hub/releases/download/${tag}/Skills-Hub-${tag}-${platform}${extension})`),
-  })).filter(row => row.links.length)
+  ].flatMap(([platform, system, computer, extensions]) => extensions.flatMap(extension => {
+    const name = `Skills-Hub-${tag}-${platform}${extension}`
+    if (!assets.includes(name)) return []
+    let minimum = '—'
+    if (system === 'Linux') {
+      const [ubuntu, glibc] = extension === '.AppImage' ? ['22.04', '2.35'] : ['24.04', '2.39']
+      minimum = zh ? `Ubuntu ${ubuntu} 或兼容发行版（glibc ≥ ${glibc}）` : `Ubuntu ${ubuntu} or compatible distribution (glibc ≥ ${glibc})`
+    }
+    const link = `[${zh ? '下载' : 'Download'} ${extension}](https://github.com/qufei1993/skills-hub/releases/download/${tag}/${name})`
+    return [`| ${system} | ${computer} | ${minimum} | ${link} |`]
+  }))
   if (!installers.length) throw new Error('No desktop installers available')
-  const rows = installers.map(({ system, computer, links }) => {
-    const minimum = system === 'Linux'
-      ? (zh ? 'Ubuntu 24.04 或兼容发行版（glibc ≥ 2.39）' : 'Ubuntu 24.04 or compatible distribution (glibc ≥ 2.39)')
-      : '—'
-    return `| ${system} | ${computer} | ${minimum} | ${links.join(' · ')} |`
-  })
   return [
     zh ? '### 下载安装' : '### Downloads', '',
     zh ? '| 系统 | 适用电脑 | 最低环境 | 安装包 |' : '| System | Computer | Minimum environment | Installer |',
-    '| --- | --- | --- | --- |', ...rows, '',
+    '| --- | --- | --- | --- |', ...installers, '',
     zh ? '桌面用户只需下载安装包，CLI 会在启用 AI 管理时自动下载。' : 'Desktop users only need the installer. The CLI downloads automatically when you enable AI management.',
   ].join('\n')
 }

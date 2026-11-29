@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Linux AppImages and the on-demand CLI for x64 and ARM64 now target Ubuntu 22.04 (glibc 2.35). Debian packages still require Ubuntu 24.04 or a compatible distribution.
 - Skills from distinct Git repositories or subpaths keep separate sync selections even when their files are identical.
 - Device sync now recognizes independently edited, same-name local directory installations and reconciles existing unbound duplicates while preserving the installed path and tool bindings.
 - Resolving the last device sync conflict now resumes the whole sync, including pending uploads and downloads.

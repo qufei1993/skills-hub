@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-install=${4:-}
+format=${4:-all}
+install=${5:-}
+# Older callers verify both formats with an optional fourth --install argument.
+if [[ "$format" == "--install" ]]; then format=all; install=--install; fi
+case "$format" in
+  appimage)
+    source /etc/os-release
+    [[ "$ID" == ubuntu && "$VERSION_ID" == 22.04 && -z "$install" ]] || {
+      echo 'AppImage verification requires Ubuntu 22.04.' >&2; exit 1
+    } ;;
+  deb|all) ;;
+  *) echo 'Unsupported Linux package format' >&2; exit 1 ;;
+esac
 if [[ "$install" != "" && "$install" != "--install" ]]; then
   echo 'Unsupported verification option' >&2; exit 1
 fi
@@ -26,10 +38,6 @@ esac
 test "$(rustc -vV | sed -n 's/^host: //p')" = "$target"
 deb="$assets/Skills-Hub-$tag-Linux-$arch.deb"
 image="$assets/Skills-Hub-$tag-Linux-$arch.AppImage"
-node scripts/verify-linux-deb.mjs "$deb" "${tag#v}" "$deb_arch"
-test -s "$image.sig"
-test -s "$deb.sig"
-
 root=$(mktemp -d)
 package=""
 installed=false
@@ -38,31 +46,34 @@ cleanup() {
   rm -rf "$root"
 }
 trap cleanup EXIT
-dpkg-deb --extract "$deb" "$root/deb"
-node scripts/verify-desktop-bundle.mjs "$root/deb"
-mkdir "$root/image"
-(cd "$root/image" && "$image" --appimage-extract >/dev/null)
-node scripts/verify-desktop-bundle.mjs "$root/image/squashfs-root"
+if [[ "$format" != appimage ]]; then
+  node scripts/verify-linux-deb.mjs "$deb" "${tag#v}" "$deb_arch"
+  test -s "$deb.sig"
+  dpkg-deb --extract "$deb" "$root/deb"
+  node scripts/verify-desktop-bundle.mjs "$root/deb"
+fi
 
 # Keep the smoke test's application data separate from the runner's home.
 mkdir -p "$root/home" "$root/config" "$root/data" "$root/cache" "$root/runtime"
 chmod 700 "$root/runtime"
 smoke() {
   env HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache" XDG_RUNTIME_DIR="$root/runtime" WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-  xvfb-run -a dbus-run-session -- bash -s -- "$1" "$root/startup.log" <<'SMOKE'
+  xvfb-run -a dbus-run-session -- bash -s -- "$root/startup.log" "$@" <<'SMOKE'
 set -euo pipefail
-"$1" >"$2" 2>&1 &
+log=$1
+shift
+"$@" >"$log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 for attempt in $(seq 1 30); do
   if ! kill -0 "$pid" 2>/dev/null; then
-    cat "$2" >&2
+    cat "$log" >&2
     echo 'Linux desktop process exited before opening its window.' >&2
     exit 1
   fi
   if xdotool search --onlyvisible --name '^Skills Hub$' >/dev/null 2>&1; then
-    if grep -Fq 'Could not register the Skills Hub collection link protocol.' "$2"; then
-      cat "$2" >&2
+    if grep -Fq 'Could not register the Skills Hub collection link protocol.' "$log"; then
+      cat "$log" >&2
       exit 1
     fi
     echo 'Linux desktop window opened successfully.'
@@ -74,7 +85,13 @@ echo 'Linux desktop window did not open.' >&2
 exit 1
 SMOKE
 }
-smoke "$root/image/squashfs-root/AppRun"
+if [[ "$format" != deb ]]; then
+  test -s "$image.sig"
+  mkdir "$root/image"
+  (cd "$root/image" && "$image" --appimage-extract >/dev/null)
+  node scripts/verify-desktop-bundle.mjs "$root/image/squashfs-root"
+  smoke "$image" --appimage-extract-and-run
+fi
 
 if [[ "$install" == "--install" ]]; then
   package=$(dpkg-deb -f "$deb" Package)
