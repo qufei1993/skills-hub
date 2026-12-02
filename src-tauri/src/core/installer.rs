@@ -476,6 +476,10 @@ pub fn install_git_skill(
                 if err_msg.contains("CANCELLED|") {
                     return Err(err);
                 }
+                // GitHub-only API download fallback (other hosts do not expose a compatible REST API).
+                if !parsed.clone_url.starts_with("https://github.com/") {
+                    return Err(err);
+                }
                 log::warn!(
                     "[installer] sparse git checkout failed, falling back to GitHub API download: {:#}",
                     err
@@ -626,22 +630,39 @@ struct ParsedGitSource {
     subpath: Option<String>,
 }
 
+/// Well-known Git hosts whose URL structure we fully understand (owner/repo/tree/branch/path).
+const KNOWN_GIT_HOSTS: [&str; 3] = ["github.com", "gitlab.com", "gitee.com"];
+
 fn parse_github_url(input: &str) -> ParsedGitSource {
-    // Supports:
-    // - https://github.com/owner/repo
-    // - https://github.com/owner/repo.git
-    // - https://github.com/owner/repo/tree/<branch>/<path>
-    // - https://github.com/owner/repo/blob/<branch>/<path>
+    // Supports github.com, gitlab.com, gitee.com:
+    // - https://<host>/owner/repo
+    // - https://<host>/owner/repo.git
+    // - https://<host>/owner/repo/tree/<branch>/<path>
+    // - https://<host>/owner/repo/blob/<branch>/<path>
     let trimmed = input.trim().trim_end_matches('/');
 
-    // Convenience: allow GitHub shorthand inputs like `owner/repo` (and `owner/repo/tree/<branch>/...`).
-    // This keeps the UI friendly while still allowing local paths or other git remotes.
-    let normalized = if trimmed.starts_with("https://github.com/") {
-        trimmed.to_string()
-    } else if trimmed.starts_with("http://github.com/") {
-        trimmed.replacen("http://github.com/", "https://github.com/", 1)
-    } else if trimmed.starts_with("github.com/") {
-        format!("https://{}", trimmed)
+    // Convenience: allow host-prefixed shorthand like `github.com/owner/repo`.
+    // Plain `owner/repo` shorthand still defaults to GitHub for backwards compatibility.
+    let mut normalized = None;
+    for host in KNOWN_GIT_HOSTS {
+        let https_prefix = format!("https://{}/", host);
+        let http_prefix = format!("http://{}/", host);
+        let bare_prefix = format!("{}/", host);
+        if let Some(rest) = trimmed.strip_prefix(&https_prefix) {
+            normalized = Some(format!("{}{}", https_prefix, rest));
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix(&http_prefix) {
+            normalized = Some(format!("https://{}{}", host, rest));
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix(&bare_prefix) {
+            normalized = Some(format!("https://{}/{}", host, rest));
+            break;
+        }
+    }
+    let normalized = if let Some(n) = normalized {
+        n
     } else if looks_like_github_shorthand(trimmed) {
         format!("https://github.com/{}", trimmed)
     } else {
@@ -649,20 +670,25 @@ fn parse_github_url(input: &str) -> ParsedGitSource {
     };
 
     let trimmed = normalized.trim_end_matches('/');
-    let gh_prefix = "https://github.com/";
-    if !trimmed.starts_with(gh_prefix) {
-        return ParsedGitSource {
-            clone_url: trimmed.to_string(),
-            branch: None,
-            subpath: None,
-        };
+    for host in KNOWN_GIT_HOSTS {
+        let prefix = format!("https://{}/", host);
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            return parse_known_host_parts(&prefix, rest);
+        }
     }
 
-    let rest = &trimmed[gh_prefix.len()..];
+    ParsedGitSource {
+        clone_url: trimmed.to_string(),
+        branch: None,
+        subpath: None,
+    }
+}
+
+fn parse_known_host_parts(prefix: &str, rest: &str) -> ParsedGitSource {
     let parts: Vec<&str> = rest.split('/').collect();
     if parts.len() < 2 {
         return ParsedGitSource {
-            clone_url: trimmed.to_string(),
+            clone_url: format!("{}{}", prefix, rest),
             branch: None,
             subpath: None,
         };
@@ -673,7 +699,7 @@ fn parse_github_url(input: &str) -> ParsedGitSource {
     if let Some(stripped) = repo.strip_suffix(".git") {
         repo = stripped.to_string();
     }
-    let clone_url = format!("https://github.com/{}/{}.git", owner, repo);
+    let clone_url = format!("{}{}/{}.git", prefix, owner, repo);
 
     if parts.len() >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
         let branch = Some(parts[3].to_string());
@@ -747,13 +773,25 @@ fn same_git_source(
 ) -> bool {
     fn identity(reference: &str) -> ParsedGitSource {
         let reference = reference.trim();
-        let normalized = reference
-            .strip_prefix("git@github.com:")
-            .or_else(|| reference.strip_prefix("ssh://git@github.com/"))
-            .map(|path| format!("https://github.com/{path}"));
+        let mut normalized: Option<String> = None;
+        for host in KNOWN_GIT_HOSTS {
+            let scp = format!("git@{}:", host);
+            let ssh = format!("ssh://git@{}/", host);
+            if let Some(rest) = reference.strip_prefix(&scp) {
+                normalized = Some(format!("https://{}/{}", host, rest));
+                break;
+            }
+            if let Some(rest) = reference.strip_prefix(&ssh) {
+                normalized = Some(format!("https://{}/{}", host, rest));
+                break;
+            }
+        }
         let mut parsed = parse_github_url(normalized.as_deref().unwrap_or(reference));
-        if parsed.clone_url.starts_with("https://github.com/") {
-            parsed.clone_url = parsed.clone_url.to_ascii_lowercase();
+        for host in KNOWN_GIT_HOSTS {
+            if parsed.clone_url.starts_with(&format!("https://{}/", host)) {
+                parsed.clone_url = parsed.clone_url.to_ascii_lowercase();
+                break;
+            }
         }
         parsed
     }

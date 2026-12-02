@@ -237,37 +237,36 @@ fn check_github_response(
     ))
 }
 
-/// Check if a GitHub URL with subpath can use the fast API download path.
-/// Returns Some((owner, repo, branch, subpath)) if applicable.
+/// Check if a well-known Git host URL with subpath can use sparse git checkout.
+/// Returns Some((owner, repo, branch, subpath)) for github.com, gitlab.com, gitee.com.
 pub fn parse_github_api_params(
     clone_url: &str,
     branch: Option<&str>,
     subpath: Option<&str>,
 ) -> Option<(String, String, String, String)> {
-    // Only for GitHub URLs with a subpath
     let subpath = subpath?;
     if subpath.is_empty() || subpath == "." {
         return None;
     }
 
-    // Extract owner/repo from clone_url like https://github.com/owner/repo.git
+    // Extract owner/repo from clone_url like https://<host>/owner/repo.git
     let url = clone_url.trim_end_matches('/').trim_end_matches(".git");
-    let prefix = "https://github.com/";
-    if !url.starts_with(prefix) {
-        return None;
+    for host in ["github.com", "gitlab.com", "gitee.com"] {
+        let prefix = format!("https://{}/", host);
+        if let Some(rest) = url.strip_prefix(&prefix) {
+            let parts: Vec<&str> = rest.split('/').collect();
+            if parts.len() < 2 {
+                return None;
+            }
+            return Some((
+                parts[0].to_string(),
+                parts[1].to_string(),
+                branch.unwrap_or("main").to_string(),
+                subpath.to_string(),
+            ));
+        }
     }
-    let rest = &url[prefix.len()..];
-    let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() < 2 {
-        return None;
-    }
-
-    Some((
-        parts[0].to_string(),
-        parts[1].to_string(),
-        branch.unwrap_or("main").to_string(),
-        subpath.to_string(),
-    ))
+    None
 }
 
 #[cfg(test)]
@@ -311,9 +310,9 @@ mod tests {
     }
 
     #[test]
-    fn parse_github_api_params_returns_none_for_non_github() {
+    fn parse_github_api_params_returns_none_for_non_known_host() {
         let result = parse_github_api_params(
-            "https://gitlab.com/user/repo.git",
+            "https://bitbucket.org/user/repo.git",
             Some("main"),
             Some("path"),
         );
