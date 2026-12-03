@@ -918,6 +918,7 @@ fn validate_git_reference(reference: &str) -> Result<(), ServiceError> {
     if !looks_like_git_source(reference) && !looks_like_marketplace_shorthand(reference) {
         return Err(invalid_source());
     }
+    const KNOWN_HOSTS: &[&str] = &["github.com", "gitlab.com", "gitee.com"];
     if let Ok(url) = reqwest::Url::parse(reference) {
         if url.password().is_some()
             || url.query().is_some()
@@ -928,7 +929,7 @@ fn validate_git_reference(reference: &str) -> Result<(), ServiceError> {
         }
         if url
             .host_str()
-            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+            .is_some_and(|host| KNOWN_HOSTS.iter().any(|h| host.eq_ignore_ascii_case(h)))
             && !looks_like_marketplace_shorthand(
                 reference
                     .split_once("://")
@@ -939,9 +940,14 @@ fn validate_git_reference(reference: &str) -> Result<(), ServiceError> {
         {
             return Err(invalid_source());
         }
-    } else if let Some(shorthand) = reference.strip_prefix("github.com/") {
-        if !looks_like_marketplace_shorthand(shorthand) {
-            return Err(invalid_source());
+    } else {
+        for host in KNOWN_HOSTS {
+            if let Some(shorthand) = reference.strip_prefix(&format!("{host}/")) {
+                if !looks_like_marketplace_shorthand(shorthand) {
+                    return Err(invalid_source());
+                }
+                break;
+            }
         }
     }
     Ok(())
@@ -983,7 +989,9 @@ fn looks_like_git_source(input: &str) -> bool {
     input.contains("://")
         || input.starts_with("git@")
         || input.ends_with(".git")
-        || input.starts_with("github.com/")
+        || ["github.com/", "gitlab.com/", "gitee.com/"]
+            .iter()
+            .any(|prefix| input.starts_with(prefix))
 }
 
 fn looks_like_marketplace_shorthand(input: &str) -> bool {
