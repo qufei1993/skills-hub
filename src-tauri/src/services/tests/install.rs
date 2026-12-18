@@ -1138,6 +1138,12 @@ fn hosted_git_links_install_and_refresh_only_the_requested_skill() {
         "services::tests::install::hosted_git_links_install_and_refresh_only_the_requested_skill";
     let cases = [
         (
+            "https://gitlab.com/group/team/root.git",
+            "https://gitlab.com/group/team/root/-/blob/team/feature/demo/SKILL.md?ref_type=heads",
+            "team/feature/demo",
+            ".",
+        ),
+        (
             "https://gitlab.com/group/team/tools.git",
             "gitlab.com/group/team/tools/-/tree/release/skills/demo",
             "release",
@@ -1267,6 +1273,15 @@ fn hosted_git_links_install_and_refresh_only_the_requested_skill() {
         assert_eq!(check.clone_url, remote);
         assert_eq!(check.branch.as_deref(), Some(branch));
         assert_eq!(check.subpath, path);
+        if path == "." {
+            // Reinstalling a root manifest can persist "." as the source path.
+            // A subsequent refresh must still check out the repository root.
+            let again = service
+                .install(InstallRequest::parse(input).unwrap())
+                .unwrap();
+            assert_eq!(again.id, installed.id);
+            assert_eq!(again.action, InstallAction::Unchanged);
+        }
         git2::Repository::open(&repo)
             .unwrap()
             .set_head(&format!("refs/heads/{branch}"))

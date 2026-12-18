@@ -1559,26 +1559,29 @@ fn stage_skill_source_with_refresh(
                 .source_subpath
                 .as_deref()
                 .map(|path| path.replace('\\', "/"));
-            let (repo_dir, revision) = if let Some(subpath) = stored_subpath.as_deref() {
-                clone_to_cache_subpath_with_refresh(
-                    paths,
-                    store,
-                    &parsed.clone_url,
-                    parsed.branch.as_deref(),
-                    subpath,
-                    cancel,
-                    refresh,
-                )?
-            } else {
-                clone_to_cache_with_refresh(
-                    paths,
-                    store,
-                    &parsed.clone_url,
-                    parsed.branch.as_deref(),
-                    cancel,
-                    refresh,
-                )?
-            };
+            // A root SKILL.md link can persist "." after the first update.
+            // Keep it for source selection, but only sparse-check out subdirectories.
+            let (repo_dir, revision) =
+                if let Some(subpath) = stored_subpath.as_deref().filter(|path| *path != ".") {
+                    clone_to_cache_subpath_with_refresh(
+                        paths,
+                        store,
+                        &parsed.clone_url,
+                        parsed.branch.as_deref(),
+                        subpath,
+                        cancel,
+                        refresh,
+                    )?
+                } else {
+                    clone_to_cache_with_refresh(
+                        paths,
+                        store,
+                        &parsed.clone_url,
+                        parsed.branch.as_deref(),
+                        cancel,
+                        refresh,
+                    )?
+                };
             let resolved_subpath = resolve_git_skill_subpath(
                 &repo_dir,
                 record,
