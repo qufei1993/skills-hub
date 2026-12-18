@@ -919,6 +919,11 @@ pub async fn set_auto_update_config(
 ) -> Result<AutoUpdateConfigDto, String> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = store
+            .db_path()
+            .parent()
+            .context("database has no parent directory")?;
+        let _operation_lock = OperationLock::acquire_in(data_dir, OperationKind::AutoUpdate)?;
         let schedule = build_auto_update_schedule(
             intervalHours,
             scheduleType.as_deref(),

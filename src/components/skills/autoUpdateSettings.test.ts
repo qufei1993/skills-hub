@@ -106,9 +106,9 @@ describe('parseToolSyncTargetConflictError', () => {
 })
 
 describe('getAutoUpdateTaskStatusKey', () => {
-  it('hides registration details when auto-update is off', () => {
+  it('flags a registered task even when auto-update is off', () => {
     expect(getAutoUpdateTaskStatusKey(false, false)).toBe('autoUpdateTaskOff')
-    expect(getAutoUpdateTaskStatusKey(false, true)).toBe('autoUpdateTaskOff')
+    expect(getAutoUpdateTaskStatusKey(false, true)).toBe('autoUpdateTaskUnexpected')
   })
 
   it('shows user-level readiness instead of platform implementation details', () => {

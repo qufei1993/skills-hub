@@ -41,7 +41,7 @@ export default function UpdateCandidates({ check, selectedIds: selected, onSelec
   const showCurrent = state.allUpToDate || (state.phase === 'checking' && state.checkedAt !== null &&
     state.checkedCount === state.eligibleCount && !state.fromCache && !state.stale && !state.cancelled &&
     !state.plans.length && !state.failures.length && !state.lastApply?.reloadError)
-  const checkedLabel = state.checkedAt ? w('checkedAt', { time: new Date(state.checkedAt).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }), count: state.checkedCount }) : w('notChecked')
+  const checkedLabel = state.checkedAt ? w('checkedAt', { time: new Date(state.checkedAt).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }), count: state.checkedCount }) : w(blocked ? 'manualCheck' : 'notChecked')
   const outcome = !inProgress && !state.lastApply ? state.lastCheck : null
   const outcomeWarning = Boolean(outcome && (outcome.cancelled || outcome.failed || state.stale))
   const outcomeTitle = outcome ? w(state.stale ? 'resultExpired' : outcome.cancelled ? 'checkStopped' : outcome.failed === outcome.total ? 'checkAllFailed' : outcome.failed ? 'checkPartial' : 'checkCompleted') : ''
@@ -92,7 +92,13 @@ export default function UpdateCandidates({ check, selectedIds: selected, onSelec
             <div className="updates-content-actions"><button type="button" className="btn btn-secondary updates-content-review" disabled={busy} onClick={event => { event.currentTarget.focus(); onReview([plan]) }}><FileDiff size={15} aria-hidden="true" />{w('review')}</button></div>
           </li>)}
         </ul>
-      </> : <div className={`updates-check-empty${showCurrent ? ' is-current' : ''}`} aria-busy={inProgress}>
+      </> : blocked && !state.checkedAt ? (
+        <div className="updates-check-empty" aria-busy="true">
+          <Search size={26} aria-hidden="true" />
+          <h2>{w('manualUnavailable')}</h2>
+          <p>{w('manualAfterUpdate')}</p>
+        </div>
+      ) : <div className={`updates-check-empty${showCurrent ? ' is-current' : ''}`} aria-busy={inProgress}>
         {showCurrent ? <ShieldCheck size={26} aria-hidden="true" /> : <Search size={26} aria-hidden="true" />}
         <h2>{w(showApplied ? 'applied' : state.eligibleCount === 0 ? 'noSkills' : showCurrent ? 'upToDate' : state.failures.length ? 'noConfirmedChanges' : state.cancelled || state.stale ? 'incomplete' : 'ready')}</h2>
         <p>{w(showApplied ? 'appliedHint' : state.eligibleCount === 0 ? 'noSkillsHint' : showCurrent ? 'upToDateHint' : state.failures.length ? 'failedHint' : state.cancelled || state.stale ? 'incompleteHint' : 'readyHint', { count: state.eligibleCount })}</p>

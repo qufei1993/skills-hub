@@ -1,6 +1,7 @@
 import type {
   AutoUpdateConfigDto,
   AutoUpdateProgressSnapshotDto,
+  AutoUpdateRuntimeDto,
   AutoUpdateSkillProgressDto,
 } from './types'
 
@@ -11,8 +12,15 @@ export type AutoUpdateToastKey =
 
 export type AutoUpdateTaskStatusKey =
   | 'autoUpdateTaskOff'
+  | 'autoUpdateTaskUnexpected'
   | 'autoUpdateTaskReady'
   | 'autoUpdateTaskNeedsAttention'
+
+export function isOperationBusyError(message: string) {
+  return message === 'another Skills Hub operation is already in progress' ||
+    message.startsWith('operation is already in progress: ') ||
+    /^(OPERATION_BUSY|UPDATE_IN_PROGRESS)(?:[|:]|$)/.test(message)
+}
 
 export function getAutoUpdateRunningReset() {
   return {
@@ -41,7 +49,7 @@ export function getAutoUpdateTaskStatusKey(
   taskRegistered: boolean,
 ): AutoUpdateTaskStatusKey {
   if (!enabled) {
-    return 'autoUpdateTaskOff'
+    return taskRegistered ? 'autoUpdateTaskUnexpected' : 'autoUpdateTaskOff'
   }
   if (taskRegistered) {
     return 'autoUpdateTaskReady'
@@ -126,6 +134,17 @@ export function getAutoUpdateProgressCounts(
     failed,
     active: running + pending,
   }
+}
+
+export function getAutoUpdateCheckProgress(runtime: AutoUpdateRuntimeDto | null) {
+  if (!runtime) return { completed: 0, total: 0 }
+  const { progress } = runtime
+  const { completed, total } = getAutoUpdateProgressCounts(progress)
+  if (progress?.succeeded.length || progress?.running || progress?.pending.length) {
+    return { completed, total }
+  }
+  const outcomes = runtime.last_unchanged + runtime.last_updated + runtime.last_failed
+  return { completed: outcomes || completed, total: total || runtime.last_checked }
 }
 
 export function parseAutoUpdateFailureItems(

@@ -416,7 +416,7 @@ fn starting_update_clears_previous_result_and_progress() {
     assert_eq!(config.last_status.as_deref(), Some("running"));
     assert!(config.last_started_at.is_some());
     assert_eq!(config.last_finished_at, None);
-    assert_eq!(config.last_checked, 3);
+    assert_eq!(config.last_checked, 0);
     assert_eq!(config.last_unchanged, 0);
     assert_eq!(config.last_updated, 0);
     assert_eq!(config.last_failed, 0);
@@ -474,7 +474,7 @@ fn triggered_update_clears_previous_result_using_current_eligible_count() {
     let config = get_auto_update_config(&store).unwrap();
 
     assert_eq!(config.last_status.as_deref(), Some("running"));
-    assert_eq!(config.last_checked, 2);
+    assert_eq!(config.last_checked, 0);
     assert_eq!(config.last_failed, 0);
     assert_eq!(config.last_error.as_deref(), Some(""));
     assert_eq!(config.progress.total, 2);
@@ -655,6 +655,7 @@ fn interrupted_auto_update_recovers_persisted_progress_after_restart() {
     assert_eq!(config.last_status.as_deref(), Some("stopped"));
     assert!(config.last_finished_at.is_some());
     assert_eq!(config.last_unchanged, 1);
+    assert_eq!(config.last_checked, 1);
     assert_eq!(config.progress.succeeded[0].skill_id, "done");
     assert!(config.progress.running.is_none());
     assert_eq!(
@@ -946,4 +947,42 @@ fn interrupted_auto_update_rejects_duplicate_trigger_during_startup_grace() {
         get_auto_update_config(&store).unwrap().last_started_at,
         before
     );
+}
+
+#[test]
+fn scheduled_updates_including_legacy_force_respect_the_saved_switch() {
+    let (_dir, store) = make_store();
+    let run = |flag: &str| {
+        super::should_run_background_update(
+            &store,
+            ["app", "--background-task", "update-skills", flag].map(str::to_owned),
+        )
+        .unwrap()
+    };
+    for flag in ["--scheduled", "--force"] {
+        assert!(!run(flag));
+    }
+    assert!(run("--run-once"));
+    assert_eq!(
+        store.get_setting(super::AUTO_UPDATE_ENABLED_KEY).unwrap(),
+        None
+    );
+    store
+        .set_setting(super::AUTO_UPDATE_ENABLED_KEY, "true")
+        .unwrap();
+    store
+        .set_setting(
+            super::AUTO_UPDATE_LAST_RUN_AT_KEY,
+            &super::now_ms().to_string(),
+        )
+        .unwrap();
+    assert!(run("--scheduled"));
+    assert!(run("--force"));
+    assert!(!run(""));
+    store
+        .set_setting(super::AUTO_UPDATE_ENABLED_KEY, "false")
+        .unwrap();
+    assert!(!run("--force"));
+    assert!(!run("--scheduled"));
+    assert!(run("--run-once"));
 }

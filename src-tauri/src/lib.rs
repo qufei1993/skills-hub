@@ -118,8 +118,6 @@ pub fn run() {
                     .build(),
             )?;
 
-            let force_background_update = std::env::args().any(|arg| arg == "--force");
-
             let paths = runtime_paths(app.handle()).map_err(tauri::Error::from)?;
             let store = open_store(&paths).map_err(tauri::Error::from)?;
             app.manage(paths.clone());
@@ -129,13 +127,12 @@ pub fn run() {
 
             if is_background_update {
                 let run_result = (|| -> anyhow::Result<_> {
+                    if !core::auto_update::should_run_background_update(&store, std::env::args())? {
+                        return Ok(None);
+                    }
                     let _operation_lock =
                         OperationLock::acquire(&paths, OperationKind::AutoUpdate)?;
-                    if force_background_update {
-                        core::auto_update::run_auto_update_now(app.handle(), &store).map(Some)
-                    } else {
-                        core::auto_update::run_due_auto_update(app.handle(), &store)
-                    }
+                    core::auto_update::run_auto_update_now(app.handle(), &store).map(Some)
                 })();
                 match run_result {
                     Ok(Some(result)) => {

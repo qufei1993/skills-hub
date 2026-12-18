@@ -4,9 +4,9 @@ use crate::core::auto_update::{
     AutoUpdateIntervalUnit, AutoUpdateSchedule, AutoUpdateScheduleType,
 };
 use crate::core::system_scheduler::{
-    build_launch_agent_plist, build_systemd_service, build_systemd_timer, launchctl_kickstart_args,
-    scheduler_executable_for_current_exe, summarize_launchctl_status, systemd_start_args,
-    windows_schtasks_args, windows_schtasks_run_args, SchedulerConfig,
+    build_launch_agent_plist, build_systemd_service, build_systemd_timer,
+    scheduler_executable_for_current_exe, summarize_launchctl_status, windows_schtasks_args,
+    SchedulerConfig,
 };
 
 fn hourly_schedule(hours: i64) -> AutoUpdateSchedule {
@@ -37,6 +37,17 @@ fn daily_schedule(time: &str) -> AutoUpdateSchedule {
 }
 
 #[test]
+fn one_time_updates_start_the_app_directly_without_rescheduling() {
+    let exe = Path::new("/Applications/Skills Hub.app/Contents/MacOS/app");
+    let command = super::one_time_update_command(exe);
+    assert_eq!(command.get_program(), exe);
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        ["--background-task", "update-skills", "--run-once"]
+    );
+}
+
+#[test]
 fn mac_launch_agent_uses_current_user_interval_and_background_arg() {
     let plist = build_launch_agent_plist(&SchedulerConfig {
         executable: Path::new("/Applications/Skills Hub.app/Contents/MacOS/Skills Hub")
@@ -48,7 +59,7 @@ fn mac_launch_agent_uses_current_user_interval_and_background_arg() {
     assert!(plist.contains("<integer>86400</integer>"));
     assert!(plist.contains("--background-task</string>"));
     assert!(plist.contains("update-skills</string>"));
-    assert!(plist.contains("--force</string>"));
+    assert!(plist.contains("--scheduled</string>"));
 }
 
 #[test]
@@ -86,16 +97,6 @@ fn debug_scheduler_uses_stable_runner_copy_for_target_debug_binary() {
 }
 
 #[test]
-fn mac_kickstart_targets_user_launch_agent() {
-    let args = launchctl_kickstart_args(501);
-
-    assert_eq!(
-        args,
-        vec!["kickstart", "-k", "gui/501/com.skillshub.autoupdate"]
-    );
-}
-
-#[test]
 fn mac_launchctl_status_summary_includes_runtime_state() {
     let summary = summarize_launchctl_status(
         r#"
@@ -124,7 +125,7 @@ fn windows_task_uses_hourly_schedule_without_elevated_flag() {
     assert!(!args.iter().any(|v| v == "/RL"));
     assert!(args
         .iter()
-        .any(|v| v.contains("--background-task update-skills --force")));
+        .any(|v| v.contains("--background-task update-skills --scheduled")));
 }
 
 #[test]
@@ -187,13 +188,6 @@ fn windows_task_rejects_long_non_whole_day_intervals() {
 }
 
 #[test]
-fn windows_run_args_start_registered_task() {
-    let args = windows_schtasks_run_args();
-
-    assert_eq!(args, vec!["/Run", "/TN", "com.skillshub.autoupdate"]);
-}
-
-#[test]
 fn linux_systemd_unit_uses_user_timer_interval() {
     let config = SchedulerConfig {
         executable: Path::new("/usr/bin/skills-hub").to_path_buf(),
@@ -203,9 +197,8 @@ fn linux_systemd_unit_uses_user_timer_interval() {
     let service = build_systemd_service(&config);
     let timer = build_systemd_timer(&config);
 
-    assert!(
-        service.contains("ExecStart=/usr/bin/skills-hub --background-task update-skills --force")
-    );
+    assert!(service
+        .contains("ExecStart=/usr/bin/skills-hub --background-task update-skills --scheduled"));
     assert!(timer.contains("OnBootSec=5min"));
     assert!(timer.contains("OnUnitActiveSec=2880min"));
     assert!(timer.contains("WantedBy=timers.target"));
@@ -224,16 +217,6 @@ fn linux_systemd_timer_supports_minutes_and_daily_time() {
         schedule: daily_schedule("04:15"),
     });
     assert!(daily_timer.contains("OnCalendar=*-*-* 04:15:00"));
-}
-
-#[test]
-fn linux_start_args_start_service_for_immediate_test() {
-    let args = systemd_start_args();
-
-    assert_eq!(
-        args,
-        vec!["--user", "start", "com.skillshub.autoupdate.service"]
-    );
 }
 
 #[cfg(target_os = "windows")]
