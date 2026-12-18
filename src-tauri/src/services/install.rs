@@ -9,10 +9,10 @@ use crate::core::git_source::parse_remote;
 use crate::core::installer::{
     check_managed_skill_update, git_install_content_is_unmodified,
     git_skill_candidate_from_selection, install_git_skill, install_git_skill_from_selection,
-    install_local_skill_from_selection, list_git_skills, list_local_skills, same_git_skill_source,
-    update_managed_skill_from_source, update_managed_skill_from_source_with_cancel,
-    validate_skill_name as validate_core_skill_name, GitSkillCandidate, LocalSkillCandidate,
-    SkillAlreadyExistsError,
+    install_local_skill_from_selection, list_git_skills, list_local_skills,
+    resolve_install_reference, same_git_skill_source, update_managed_skill_from_source,
+    update_managed_skill_from_source_with_cancel, validate_skill_name as validate_core_skill_name,
+    GitSkillCandidate, LocalSkillCandidate, SkillAlreadyExistsError,
 };
 use crate::core::network_proxy::get_github_proxy_url;
 use crate::core::skills_search::{search_skills_online, OnlineSkillResult};
@@ -454,7 +454,7 @@ impl SkillsHubService {
                     .map(|installed| (installed, InstallAction::Installed, Vec::new()))
             }
             InstallSource::Git(reference) => {
-                validate_git_reference(&reference)?;
+                let reference = self.resolve_git_reference(&reference, cancel)?;
                 install_git_request(
                     self,
                     &reference,
@@ -510,7 +510,18 @@ impl SkillsHubService {
         list_local_skills(&source).map_err(map_install_error)
     }
 
-    pub(crate) fn git_install_candidates_with_cancel(
+    fn resolve_git_reference(
+        &self,
+        reference: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<String, ServiceError> {
+        self.ensure_database_compatible()?;
+        let source = parse_remote(reference).ok_or_else(invalid_source)?;
+        resolve_install_reference(self.paths(), self.store(), reference, source, cancel)
+            .map_err(map_install_error)
+    }
+
+    fn git_install_candidates_with_cancel(
         &self,
         reference: &str,
         cancel: Option<&CancelToken>,
@@ -526,8 +537,9 @@ impl SkillsHubService {
         name: Option<&str>,
         cancel: Option<&CancelToken>,
     ) -> Result<Vec<GitInstallCandidate>, ServiceError> {
-        let candidates = self.git_install_candidates_with_cancel(reference, cancel)?;
-        self.git_install_local_preview(reference, candidates, name)
+        let reference = self.resolve_git_reference(reference, cancel)?;
+        let candidates = self.git_install_candidates_with_cancel(&reference, cancel)?;
+        self.git_install_local_preview(&reference, candidates, name)
     }
 
     pub(crate) fn git_install_local_preview(
@@ -1195,6 +1207,32 @@ mod error_mapping_tests {
 #[cfg(test)]
 mod collection_reference_tests {
     use super::validate_git_reference;
+
+    #[test]
+    fn hosted_git_rejects_untrusted_queries_and_unsafe_decoded_paths() {
+        for url in [
+            "https://gitlab.com/group/repo/-/tree/main?ref_type=heads&token=secret",
+            "https://gitlab.com/group/repo/-/tree/main?ref_type=heads&ref_type=heads",
+            "https://gitlab.com/group/repo/-/tree/main?ref_type=heads#secret",
+            "https://gitlab.com/group/repo/-/tree/main?ref_type=secret",
+            "https://gitlab.com/group/repo?ref_type=heads",
+            "https://gitlab.com.example.org/group/repo/-/tree/main?ref_type=heads",
+            "git@gitlab.com:group/repo.git?ref_type=heads",
+            "https://gitee.com/group/repo/tree/main?ref_type=heads",
+            "https://github.com/group/repo/tree/main?ref_type=heads",
+            "https://gitlab.com/group/repo/-/tree/dev%2F..%2Fother/path",
+            "https://gitlab.com/group/repo/-/tree/dev%2F%2Fother/path",
+            "https://gitlab.com/group/repo/-/tree/main/%2e%2e/path?ref_type=heads",
+            "gitee.com/group/repo/tree/main/a%2fb",
+            "gitee.com/group/repo/tree/main/a%5cb",
+            "gitee.com/group/repo/tree/main/%252e%252e",
+            "gitee.com/group/repo/tree/main/%FF",
+            "gitee.com/group/repo/tree/main/%00",
+            "gitee.com/group/repo/tree/main/%E4%",
+        ] {
+            assert!(validate_git_reference(url).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn hosted_clone_urls_keep_ssh_and_custom_ports() {

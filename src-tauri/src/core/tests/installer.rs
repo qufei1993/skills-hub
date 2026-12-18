@@ -2920,3 +2920,53 @@ fn hosted_git_web_routes_keep_ref_and_never_enable_github_api_on_other_hosts() {
         assert_eq!(root.subpath.as_deref(), Some("."));
     }
 }
+
+#[test]
+fn hosted_git_decodes_branch_and_skill_path_without_changing_source_identity() {
+    for base in [
+        "https://github.com/org/repo/",
+        "gitee.com/org/repo/",
+        "https://gitlab.com/org/team/repo/-/",
+    ] {
+        let folder = format!("{base}tree/feature%2Fdemo/skills/中文");
+        let file = format!("{base}blob/feature%2fdemo/skills/%E4%B8%AD%E6%96%87/SKILL.md");
+        for url in [&folder, &file] {
+            let parsed = super::parse_git_source(url);
+            assert_eq!(parsed.branch.as_deref(), Some("feature/demo"));
+            assert_eq!(parsed.subpath.as_deref(), Some("skills/中文"));
+        }
+        assert!(super::same_sync_skill_source(&folder, None, &file, None));
+        assert!(!super::same_sync_skill_source(
+            &folder,
+            None,
+            &file.replace("demo", "other"),
+            None
+        ));
+    }
+}
+
+#[test]
+fn hosted_git_gitlab_browser_query_is_not_part_of_the_skill_identity() {
+    let base = "https://gitlab.com/group/subgroup/project/-/";
+    let folder = format!("{base}tree/dev/skills/example");
+    for path in [
+        "tree/dev/skills/example",
+        "blob/dev/skills/example/SKILL.md",
+    ] {
+        let url = format!("{base}{path}?ref_type=heads");
+        let parsed = super::parse_git_source(&url);
+        assert_eq!(
+            parsed.clone_url,
+            "https://gitlab.com/group/subgroup/project.git"
+        );
+        assert_eq!(parsed.branch.as_deref(), Some("dev"));
+        assert_eq!(parsed.subpath.as_deref(), Some("skills/example"));
+        assert!(super::same_git_skill_source(
+            &folder,
+            None,
+            &url,
+            "skills/example"
+        ));
+        assert!(super::same_sync_skill_source(&folder, None, &url, None));
+    }
+}

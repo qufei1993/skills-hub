@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Import Skills from Gitee and GitLab.com using repository, folder, or SKILL.md links. GitLab subgroup paths are preserved during installation, updates, and device sync. Thanks to [@nightfall-yl](https://github.com/nightfall-yl) for [#228](https://github.com/qufei1993/skills-hub/pull/228).
+- Import Skills from Gitee and GitLab.com using repository, folder, or SKILL.md links. Links can include GitLab’s `ref_type=heads` parameter, Unicode directories, and branch names containing slashes. GitLab subgroup paths are preserved during installation, updates, and device sync. Thanks to [@nightfall-yl](https://github.com/nightfall-yl) for [#228](https://github.com/qufei1993/skills-hub/pull/228).
 
 ### Fixed
 

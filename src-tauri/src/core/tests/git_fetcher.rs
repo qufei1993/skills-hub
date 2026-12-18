@@ -328,6 +328,32 @@ fn default_revision_resolution_reads_current_remote_head() {
     );
 }
 
+#[test]
+fn nested_branch_requires_a_complete_path_prefix_and_honors_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    let revision = commit_file(&repo, "SKILL.md", b"test", "init");
+    repo.branch("feature/demo", &repo.find_commit(revision).unwrap(), false)
+        .unwrap();
+    let url = dir.path().to_str().unwrap();
+    for path in ["demo", "demo/skills/a"] {
+        assert_eq!(
+            super::nested_branch(url, "feature", path, "", None)
+                .unwrap()
+                .as_deref(),
+            Some("feature/demo")
+        );
+    }
+    assert_eq!(
+        super::nested_branch(url, "feature", "demo2/a", "", None).unwrap(),
+        None
+    );
+    let cancel = crate::core::cancel_token::CancelToken::new();
+    cancel.cancel();
+    let error = super::nested_branch(url, "feature", "demo/a", "", Some(&cancel)).unwrap_err();
+    assert!(error.to_string().starts_with("CANCELLED|"));
+}
+
 const PROCESS_FIXTURE_TEST: &str = "core::git_fetcher::tests::git_command_process_fixture";
 
 fn process_fixture_command(root: &std::path::Path, role: &str) -> std::process::Command {

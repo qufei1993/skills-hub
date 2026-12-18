@@ -12,7 +12,7 @@ use super::cancel_token::CancelToken;
 use super::central_repo::{ensure_central_repo, resolve_central_repo_path};
 use super::content_hash::{hash_dir, hash_dir_for_sync_conflict, hash_dir_strict};
 use super::git_fetcher::{clone_or_pull, clone_or_pull_sparse};
-use super::git_source::{git_identity, parse_git_source};
+use super::git_source::{git_identity, parse_git_source, GitSource};
 use super::github_download::{
     download_github_directory, parse_github_api_params, GithubDownloadOptions,
 };
@@ -2337,6 +2337,67 @@ fn cache_metadata_path(repo: &Path) -> PathBuf {
 
 static GIT_CACHE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+fn fresh_cache_head(meta_path: &Path, ttl_ms: i64) -> Option<String> {
+    let meta: RepoCacheMeta = serde_json::from_slice(&std::fs::read(meta_path).ok()?).ok()?;
+    meta.head
+        .filter(|_| ttl_ms > 0 && now_ms().saturating_sub(meta.last_fetched_ms) < ttl_ms)
+}
+
+/// A web route does not delimit an unescaped branch name. Only explicit
+/// discovery and install may consult remote refs. Updates reuse the saved URL.
+pub(crate) fn resolve_install_reference(
+    paths: &RuntimePaths,
+    store: &SkillStore,
+    reference: &str,
+    source: GitSource,
+    cancel: Option<&CancelToken>,
+) -> Result<String> {
+    ensure_not_cancelled(cancel)?;
+    let base = reference
+        .strip_suffix("?ref_type=heads")
+        .unwrap_or(reference);
+    let (Some(first), Some(path)) = (source.branch.as_deref(), source.subpath.as_deref()) else {
+        return Ok(base.into());
+    };
+    if path == "."
+        || first.contains('/')
+        || (first.len() == 40 && first.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Ok(base.into());
+    }
+
+    // A recent preview already checked out the ref. Reuse that evidence for
+    // selection, including offline installs and batches from the same folder.
+    let ttl_ms = get_git_cache_ttl_secs(store).saturating_mul(1000);
+    if ttl_ms > 0 {
+        let route = format!("{first}/{path}");
+        for end in route
+            .match_indices('/')
+            .map(|(i, _)| i)
+            .chain([route.len()])
+        {
+            let branch = &route[..end];
+            let subpath = route
+                .get(end + 1..)
+                .filter(|_| super::git_fetcher::system_git_available());
+            let key = repo_cache_key(&source.clone_url, Some(branch), subpath);
+            let meta = paths
+                .git_cache_dir
+                .join(key)
+                .join(".git")
+                .join(LEGACY_CACHE_META);
+            if fresh_cache_head(&meta, ttl_ms).is_some() {
+                return Ok(source.with_branch(base, branch));
+            }
+        }
+    }
+    let proxy = get_github_proxy_url(store)?;
+    match super::git_fetcher::nested_branch(&source.clone_url, first, path, &proxy, cancel)? {
+        Some(branch) => Ok(source.with_branch(base, &branch)),
+        None => Ok(base.into()),
+    }
+}
+
 // Keep discovery, selection validation, and installation scoped to the same source.
 // A full checkout can fail on unrelated LFS assets even when the Skill is ordinary text.
 fn clone_to_cache_for_subpath(
@@ -2385,22 +2446,18 @@ fn clone_to_cache_with_refresh(
     let meta_path = cache_metadata_path(&repo_dir);
 
     if !refresh && repo_dir.join(".git").exists() {
-        if let Ok(meta) = std::fs::read_to_string(&meta_path) {
-            if let Ok(meta) = serde_json::from_str::<RepoCacheMeta>(&meta) {
-                if let Some(head) = meta.head {
-                    let ttl_ms = get_git_cache_ttl_secs(store).saturating_mul(1000);
-                    if ttl_ms > 0 && now_ms().saturating_sub(meta.last_fetched_ms) < ttl_ms {
-                        log::info!(
-                            "[installer] git cache hit (fresh) {}s url={} branch={:?} repo_dir={:?}",
-                            started.elapsed().as_secs_f32(),
-                            clone_url,
-                            branch,
-                            repo_dir
-                        );
-                        return Ok((repo_dir, head));
-                    }
-                }
-            }
+        if let Some(head) = fresh_cache_head(
+            &meta_path,
+            get_git_cache_ttl_secs(store).saturating_mul(1000),
+        ) {
+            log::info!(
+                "[installer] git cache hit (fresh) {}s url={} branch={:?} repo_dir={:?}",
+                started.elapsed().as_secs_f32(),
+                clone_url,
+                branch,
+                repo_dir
+            );
+            return Ok((repo_dir, head));
         }
     }
 
@@ -2477,23 +2534,19 @@ fn clone_to_cache_subpath_with_refresh(
     let meta_path = cache_metadata_path(&repo_dir);
 
     if !refresh && repo_dir.join(".git").exists() && repo_dir.join(subpath).is_dir() {
-        if let Ok(meta) = std::fs::read_to_string(&meta_path) {
-            if let Ok(meta) = serde_json::from_str::<RepoCacheMeta>(&meta) {
-                if let Some(head) = meta.head {
-                    let ttl_ms = get_git_cache_ttl_secs(store).saturating_mul(1000);
-                    if ttl_ms > 0 && now_ms().saturating_sub(meta.last_fetched_ms) < ttl_ms {
-                        log::info!(
-                            "[installer] sparse git cache hit (fresh) {}s url={} branch={:?} subpath={} repo_dir={:?}",
-                            started.elapsed().as_secs_f32(),
-                            clone_url,
-                            branch,
-                            subpath,
-                            repo_dir
-                        );
-                        return Ok((repo_dir, head));
-                    }
-                }
-            }
+        if let Some(head) = fresh_cache_head(
+            &meta_path,
+            get_git_cache_ttl_secs(store).saturating_mul(1000),
+        ) {
+            log::info!(
+                "[installer] sparse git cache hit (fresh) {}s url={} branch={:?} subpath={} repo_dir={:?}",
+                started.elapsed().as_secs_f32(),
+                clone_url,
+                branch,
+                subpath,
+                repo_dir
+            );
+            return Ok((repo_dir, head));
         }
     }
 

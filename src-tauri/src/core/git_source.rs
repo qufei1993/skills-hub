@@ -7,6 +7,8 @@ pub(crate) struct GitSource {
     pub clone_url: String,
     pub branch: Option<String>,
     pub subpath: Option<String>,
+    // Byte length of the original, still percent-encoded ref and path.
+    route_tail_len: usize,
 }
 
 fn plain(input: &str) -> GitSource {
@@ -14,6 +16,7 @@ fn plain(input: &str) -> GitSource {
         clone_url: input.trim_end_matches('/').to_string(),
         branch: None,
         subpath: None,
+        route_tail_len: 0,
     }
 }
 
@@ -29,6 +32,17 @@ pub(crate) fn parse_git_source(input: &str) -> GitSource {
 }
 
 pub(crate) fn parse_remote(input: &str) -> Option<GitSource> {
+    // GitLab adds this hint when browsing a branch. Never forward or persist
+    // arbitrary query data, even when the first parameter looks familiar.
+    if let Some(base) = input.strip_suffix("?ref_type=heads") {
+        let parsed = parse_without_query(base)?;
+        return (parsed.clone_url.starts_with("https://gitlab.com/") && parsed.branch.is_some())
+            .then_some(parsed);
+    }
+    parse_without_query(input)
+}
+
+fn parse_without_query(input: &str) -> Option<GitSource> {
     if input.trim() != input || input.contains(['?', '#', '\r', '\n']) {
         return None;
     }
@@ -79,6 +93,13 @@ fn safe_segment(part: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
+fn safe_route_segment(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 fn hosted(host: &str, path: &str) -> Option<GitSource> {
     // GitLab separates its variable-depth project path from web routes with
     // "/-/". A group or project can itself be named "tree" or "blob".
@@ -104,27 +125,53 @@ fn hosted(host: &str, path: &str) -> Option<GitSource> {
         clone_url: format!("https://{host}/{project}.git"),
         branch: None,
         subpath: None,
+        route_tail_len: 0,
     };
     if let Some(route) = route {
-        let mut parts = route.splitn(3, '/');
-        let kind = parts.next()?;
-        let branch = parts.next()?;
+        let (kind, tail) = route.split_once('/')?;
+        source.route_tail_len = tail.len();
+        let mut parts = tail.splitn(2, '/');
+        let branch = urlencoding::decode(parts.next()?).ok()?;
         let path = parts.next();
         if !matches!(kind, "tree" | "blob")
-            || !safe_segment(branch)
+            || !branch.split('/').all(safe_route_segment)
             || (kind == "blob" && path.is_none())
-            || path.is_some_and(|p| !p.split('/').all(safe_segment))
         {
             return None;
         }
-        source.branch = Some(branch.to_string());
-        source.subpath = path.map(|path| match path.rsplit_once('/') {
-            Some((dir, name)) if name.eq_ignore_ascii_case("SKILL.md") => dir.to_string(),
-            None if path.eq_ignore_ascii_case("SKILL.md") => ".".to_string(),
-            _ => path.to_string(),
-        });
+        source.branch = Some(branch.into_owned());
+        if let Some(path) = path {
+            // Split before decoding so encoded separators cannot create extra directories.
+            let mut segments = path
+                .split('/')
+                .map(|part| {
+                    let decoded = urlencoding::decode(part).ok()?;
+                    safe_route_segment(&decoded).then_some(decoded)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if segments.last()?.eq_ignore_ascii_case("SKILL.md") {
+                segments.pop();
+            }
+            source.subpath = Some(if segments.is_empty() {
+                ".".into()
+            } else {
+                segments.join("/")
+            });
+        }
     }
     Some(source)
+}
+
+impl GitSource {
+    /// Preserve the route, filename and encoded directories. Escape only
+    /// separators belonging to the branch so offline comparisons are stable.
+    pub(super) fn with_branch(&self, base: &str, branch: &str) -> String {
+        let (prefix, tail) = base.split_at(base.len() - self.route_tail_len);
+        format!(
+            "{prefix}{}",
+            tail.replacen('/', "%2F", branch.matches('/').count())
+        )
+    }
 }
 
 /// Compare equivalent SSH and web references without changing the transport used for cloning.

@@ -1136,15 +1136,42 @@ fn hosted_git_links_install_and_refresh_only_the_requested_skill() {
     const CHILD: &str = "SKILLS_HUB_TEST_HOSTED_INSTALL";
     const TEST: &str =
         "services::tests::install::hosted_git_links_install_and_refresh_only_the_requested_skill";
-    const PATH: &str = "skills/demo";
     let cases = [
         (
             "https://gitlab.com/group/team/tools.git",
             "gitlab.com/group/team/tools/-/tree/release/skills/demo",
+            "release",
+            "skills/demo",
         ),
         (
             "https://gitee.com/group/tools.git",
             "https://gitee.com/group/tools/blob/release/skills/demo/SKILL.md",
+            "release",
+            "skills/demo",
+        ),
+        (
+            "https://gitlab.com/group/team/nested.git",
+            "https://gitlab.com/group/team/nested/-/blob/feature/demo/skills/%E4%B8%AD%E6%96%87/SKILL.md?ref_type=heads",
+            "feature/demo",
+            "skills/中文",
+        ),
+        (
+            "https://gitee.com/group/nested.git",
+            "gitee.com/group/nested/tree/fix/one/two/skills/中文",
+            "fix/one/two",
+            "skills/中文",
+        ),
+        (
+            "https://github.com/group/nested.git",
+            "https://github.com/group/nested/tree/fix%2Fone/skills/中文",
+            "fix/one",
+            "skills/中文",
+        ),
+        (
+            "https://gitlab.com/group/team/plain.git",
+            "https://gitlab.com/group/team/plain/-/tree/release/skills/demo?ref_type=heads",
+            "release",
+            "skills/demo",
         ),
     ];
     // Scope remote rewrites to this child. Only the file transport is available to Git.
@@ -1158,20 +1185,20 @@ fn hosted_git_links_install_and_refresh_only_the_requested_skill() {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", root.path().join("empty-config"))
             .env("GIT_CONFIG_COUNT", cases.len().to_string());
-        for (index, (remote, _)) in cases.iter().enumerate() {
+        for (index, (remote, _, branch, path)) in cases.into_iter().enumerate() {
             let repo = root.path().join(index.to_string());
             write_skill(&repo.join("skills/other"), "other");
             init_git_repo(&repo);
             let git = git2::Repository::open(&repo).unwrap();
             let default_ref = git.head().unwrap().name().unwrap().to_owned();
             git.branch(
-                "release",
+                branch,
                 &git.head().unwrap().peel_to_commit().unwrap(),
                 false,
             )
             .unwrap();
-            git.set_head("refs/heads/release").unwrap();
-            write_skill(&repo.join(PATH), "demo");
+            git.set_head(&format!("refs/heads/{branch}")).unwrap();
+            write_skill(&repo.join(path), "demo");
             commit_git_changes(&repo);
             git.set_head(&default_ref).unwrap();
             let local = reqwest::Url::from_directory_path(&repo).unwrap();
@@ -1191,38 +1218,60 @@ fn hosted_git_links_install_and_refresh_only_the_requested_skill() {
         );
         return;
     };
-    for (index, (remote, input)) in cases.iter().enumerate() {
+    for (index, (remote, input, branch, path)) in cases.into_iter().enumerate() {
         let fixture = Fixture::new();
         let service = fixture.open();
         set_github_proxy_url(service.store(), "").unwrap();
         service
             .store()
-            .set_setting("git_cache_ttl_secs", "0")
+            .set_setting("git_cache_ttl_secs", "3600")
             .unwrap();
         let request = InstallRequest::parse(input).unwrap();
         let preview = service
             .git_install_preview_with_cancel(input, None, None)
             .unwrap();
         assert_eq!(preview.len(), 1);
-        assert_eq!(preview[0].candidate.subpath, PATH);
-        let installed = service.install(request.with_subpath(PATH)).unwrap();
+        assert_eq!(preview[0].candidate.subpath, path);
+        // Verification and selection must still work when the preview is cached
+        // and the remote subsequently becomes unavailable.
+        let repo = Path::new(&root).join(index.to_string());
+        let offline = repo.with_extension("offline");
+        fs::rename(&repo, &offline).unwrap();
+        let installed = service.install(request.with_subpath(path)).unwrap();
+        fs::rename(&offline, &repo).unwrap();
+        service
+            .store()
+            .set_setting("git_cache_ttl_secs", "0")
+            .unwrap();
         assert_eq!(installed.action, InstallAction::Installed);
         let record = service
             .store()
             .get_skill_by_id(&installed.id)
             .unwrap()
             .unwrap();
-        assert_eq!(record.source_ref.as_deref(), Some(*input));
+        let source = record.source_ref.as_deref().unwrap();
+        assert!(!source.contains('?'));
+        if branch.contains('/') {
+            assert!(source.contains("%2F"), "{source}");
+        } else {
+            assert_eq!(source, input.trim_end_matches("?ref_type=heads"));
+        }
+        let repeated = service
+            .git_install_preview_with_cancel(input, None, None)
+            .unwrap();
+        assert_eq!(
+            repeated[0].existing_skill_id.as_deref(),
+            Some(installed.id.as_str())
+        );
         let check = crate::core::installer::git_check_source(&record).unwrap();
-        assert_eq!(check.clone_url, *remote);
-        assert_eq!(check.branch.as_deref(), Some("release"));
-        assert_eq!(check.subpath, PATH);
-        let repo = Path::new(&root).join(index.to_string());
+        assert_eq!(check.clone_url, remote);
+        assert_eq!(check.branch.as_deref(), Some(branch));
+        assert_eq!(check.subpath, path);
         git2::Repository::open(&repo)
             .unwrap()
-            .set_head("refs/heads/release")
+            .set_head(&format!("refs/heads/{branch}"))
             .unwrap();
-        fs::write(repo.join(PATH).join("new.txt"), "updated").unwrap();
+        fs::write(repo.join(path).join("new.txt"), "updated").unwrap();
         commit_git_changes(&repo);
         let updated = service.update(installed.id.into()).unwrap();
         assert!(updated.changed);
