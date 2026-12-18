@@ -444,3 +444,39 @@ it('reports clipboard failures without claiming that a run log was copied', asyn
   expect(toast.error).toHaveBeenCalledWith(baseProps.t('copyFailed'))
   expect(toast.success).not.toHaveBeenCalled()
 })
+
+it.each([false, true])('repairs the schedule without changing the saved preference (%s)', enabled => {
+  const change = vi.fn()
+  render(<UpdatesPage {...baseProps} autoUpdateConfig={config({ enabled, task_registered: !enabled })} onAutoUpdateConfigChange={change} />)
+  const action = enabled ? 'autoUpdateRestoreTask' : 'autoUpdateRemoveTask'
+  fireEvent.click(screen.getByRole('button', { name: baseProps.t(action) }))
+  expect(change).toHaveBeenCalledWith(enabled, {
+    scheduleType: 'interval', intervalValue: 6, intervalUnit: 'hours', dailyTime: '05:20',
+  })
+})
+
+it.each(['en', 'zh', 'ko'])('shows completed checks and separates manual checks in %s', language => {
+  const t = i18n.getFixedT(language)
+  const running = config({
+    last_status: 'running', last_started_at: Date.now(), last_checked: 29, last_unchanged: 4, last_failed: 1,
+    progress: {
+      total: 29, succeeded: ['A', 'B', 'C', 'D'].map(name => ({ name, skill_id: name })),
+      failed: [{ name: 'E', skill_id: 'E' }], running: { name: 'F', skill_id: 'F' }, pending: [],
+    },
+  })
+  render(<UpdatesPage {...baseProps} t={t} autoUpdateConfig={running} updateCheck={updateCheck({ eligibleCount: 48 })} />)
+  expect(screen.getByText('5/29')).toBeTruthy()
+  expect(screen.getByText(t('updatesWorkflow.manualWaiting'))).toBeTruthy()
+  expect(screen.queryByText(t('updatesWorkflow.notChecked'))).toBeNull()
+  expect(screen.queryByText(t('updatesWorkflow.ready'))).toBeNull()
+  expect(screen.queryByText(t('updatesWorkflow.updateCheckRequired'))).toBeNull()
+})
+
+it.each(['running', 'stopped'])('counts legacy outcomes when only failed items are listed (%s)', last_status => {
+  const legacy = config({
+    last_status, last_started_at: Date.now(), last_checked: 29, last_unchanged: 3, last_updated: 1, last_failed: 1,
+    progress: { total: 29, succeeded: [], failed: [{ name: 'A', skill_id: 'a' }], running: null, pending: [] },
+  })
+  render(<UpdatesPage {...baseProps} autoUpdateConfig={legacy} />)
+  expect(screen.getByText('5/29')).toBeTruthy()
+})

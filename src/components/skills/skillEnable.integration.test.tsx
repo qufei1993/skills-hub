@@ -10,7 +10,7 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: async () => null }))
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '1.0.0' }))
 vi.mock('@tauri-apps/plugin-deep-link', () => ({ getCurrent: async () => null, onOpenUrl: async () => () => {} }))
-vi.mock('sonner', () => ({ Toaster: () => null, toast: { error: vi.fn(), success: vi.fn() } }))
+vi.mock('sonner', () => ({ Toaster: () => null, toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
 
 const autoUpdate: AutoUpdateConfigDto = {
   enabled: false, interval_hours: 24, schedule_type: 'interval', interval_value: 24,
@@ -55,6 +55,7 @@ beforeEach(async () => {
   skills = [fixture('one'), fixture('two')]
   invoke.mockReset()
   vi.mocked(toast.error).mockClear()
+  vi.mocked(toast.info).mockClear()
   invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
     if (command === 'get_managed_skills') return structuredClone(skills)
     if (command === 'get_auto_update_config' || command === 'get_auto_update_runtime') return autoUpdate
@@ -213,4 +214,62 @@ it('restores all saved project deployments when enabling a project-filtered Skil
   const restored = invoke.mock.calls.filter(([command]) => command === 'sync_skill_to_tool').map(([, args]) => [args?.projectPath, args?.tool])
   expect(restored).toEqual([alpha, beta].flatMap(path => ['codex', 'claude_code', 'not_installed'].map(tool => [path, tool])))
   expect(screen.getByRole('button', { name: i18n.t('scope.projectCount', { count: 2 }) })).toBeTruthy()
+})
+
+it.each([
+  ['zh', 'single', 'another Skills Hub operation is already in progress', '查看进度'],
+  ['en', 'bulk', 'OPERATION_BUSY|another Skills Hub operation is already in progress', 'View progress'],
+  ['ko', 'tool', 'operation is already in progress: undeploy', '진행 상황 보기'],
+])('offers one localized progress link for a blocked %s %s action', async (language, mode, error, actionLabel) => {
+  await i18n.changeLanguage(language)
+  if (mode !== 'bulk') skills = [fixture('one')]
+  render(<App />)
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  const original = invoke.getMockImplementation()!
+  const running = {
+    ...autoUpdate, last_status: 'running', last_started_at: Date.now(), last_run_at: Date.now(),
+    last_checked: 29, last_unchanged: 4, last_failed: 1,
+    progress: {
+      total: 29, succeeded: ['a', 'b', 'c', 'd'].map(name => ({ name, skill_id: name })),
+      failed: [{ name: 'e', skill_id: 'e' }], pending: [],
+      running: { name: 'design-taste-frontend', skill_id: 'f' },
+    },
+  }
+  invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'set_skill_enabled' || command === 'unsync_skill_from_tool') throw error
+    if (command === 'get_auto_update_runtime' || command === 'get_auto_update_config') return running
+    if (command === 'workspace_recoveries') return []
+    return original(command, args)
+  })
+  if (mode === 'bulk') {
+    await selectAll()
+    await clickButton(i18n.t('bulk.disable'), true)
+  } else if (mode === 'tool') {
+    await clickButton(i18n.t('tools.codex') + ' · ' + i18n.t('toolManagement.synced'))
+  } else await clickButton(i18n.t('disableSkill'))
+  expect(toast.info).toHaveBeenCalledTimes(1)
+  expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('5/29'), expect.objectContaining({
+    description: expect.stringContaining('design-taste-frontend'), action: expect.objectContaining({ label: actionLabel }),
+  }))
+  expect(toast.error).not.toHaveBeenCalled()
+  const action = vi.mocked(toast.info).mock.calls[0][1]?.action
+  if (!action || typeof action !== 'object' || !('onClick' in action)) throw new Error('Missing progress link')
+  await act(async () => { action.onClick({} as React.MouseEvent<HTMLButtonElement>) })
+  expect(screen.getByRole('heading', { name: i18n.t('updatesLayout.currentRun') })).toBeTruthy()
+  expect(screen.getByText('5/29')).toBeTruthy()
+})
+
+it.each(['idle', 'unavailable'])('uses a localized fallback when auto-update is %s', async state => {
+  skills = [fixture('one')]
+  const original = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'set_skill_enabled') throw 'another Skills Hub operation is already in progress'
+    if (command === 'get_auto_update_runtime' && state === 'unavailable') throw new Error('offline')
+    return original(command, args)
+  })
+  render(<App />)
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  await clickButton(i18n.t('disableSkill'))
+  expect(toast.info).toHaveBeenCalledWith(i18n.t('updatesWorkflow.operationBusy'), expect.not.objectContaining({ action: expect.anything() }))
+  expect(toast.error).not.toHaveBeenCalled()
 })

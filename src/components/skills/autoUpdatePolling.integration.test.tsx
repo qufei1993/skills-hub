@@ -228,3 +228,19 @@ it('re-enables update after polling recovers an interrupted run with completed p
   await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
   expect((screen.getByRole('button', { name: 'updatesWorkflow.runPlan' }) as HTMLButtonElement).disabled).toBe(false)
 })
+
+it('rechecks registration when opening Updates and removes a leftover task without enabling updates', async () => {
+  render(<App />)
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  const original = invoke.getMockImplementation()!
+  invoke.mockImplementation(async (command: string, ...args: unknown[]) => {
+    if (command === 'get_auto_update_config') return { ...autoUpdateConfig, task_registered: true }
+    if (command === 'set_auto_update_config') return autoUpdateConfig
+    return original(command, ...args)
+  })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /manageTabs.updates/ })) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'autoUpdateRemoveTask' })) })
+  expect(invoke.mock.calls.find(([command]) => command === 'set_auto_update_config')?.[1]).toMatchObject({ enabled: false })
+  expect(screen.queryByRole('button', { name: 'autoUpdateRemoveTask' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'autoUpdateSkills' }).getAttribute('aria-pressed')).toBe('false')
+})

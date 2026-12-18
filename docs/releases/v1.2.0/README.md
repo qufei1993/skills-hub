@@ -4,6 +4,8 @@
 
 Published on November 29, 2026. [GitHub release](https://github.com/qufei1993/skills-hub/releases/tag/v1.2.0).
 
+> **Known issue** In v1.2.0, running an update once could leave a scheduled task active while automatic updates appeared off. The checked count could show the entire queue before it finished.
+
 ## Features and improvements
 
 | Topic | User-visible changes | Details and pull requests |

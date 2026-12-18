@@ -64,7 +64,9 @@ import UpdatesPage from './components/skills/UpdatesPage'
 import { useSkillStatusRefresh } from './components/skills/useSkillStatusRefresh'
 import WindowResizeHandles from './components/WindowResizeHandles'
 import {
+  getAutoUpdateCheckProgress,
   getAutoUpdateRunningReset,
+  isOperationBusyError,
   getAutoUpdateToastKey,
   shouldKeepWaitingForTriggeredAutoUpdate,
 } from './components/skills/autoUpdateSettings'
@@ -268,10 +270,10 @@ function App() {
   const [workspaceReturn, setWorkspaceReturn] = useState(false)
   const workspaceDirty = useRef(false)
   const [workspaceNavigation, setWorkspaceNavigation] = useState<{ action: () => void } | null>(null)
-  const navigateWorkspace = (action: () => void) => {
+  const navigateWorkspace = useCallback((action: () => void) => {
     if (activeView === 'presets' && workspaceDirty.current) setWorkspaceNavigation({ action })
     else action()
-  }
+  }, [activeView])
 
   const enterWorkspace = useCallback((intent: WorkspaceIntent) => {
     if (intent.mode === 'select') {
@@ -298,6 +300,11 @@ function App() {
   }
 
   const [managementTab, setManagementTab] = useState<ManagementTab>('tags')
+  const openManagementTab = useCallback((tab: ManagementTab) => {
+    setShowAddModal(false)
+    setManagementTab(tab)
+    setActiveView('manage')
+  }, [])
   const [deviceSyncConflictCount, setDeviceSyncConflictCount] = useState(0)
   const [recycleBinCount, setRecycleBinCount] = useState(0)
   const [detailSkill, setDetailSkill] = useState<ManagedSkill | null>(null)
@@ -474,6 +481,7 @@ function App() {
       if (raw.startsWith('UPDATE_IN_PROGRESS|')) {
         return t('errors.updateInProgress')
       }
+      if (isOperationBusyError(raw)) return t('updatesWorkflow.operationBusy')
       if (raw.startsWith('CENTRAL_MODIFIED|')) {
         const path = raw.slice('CENTRAL_MODIFIED|'.length)
         return t('errors.centralModified', { path })
@@ -510,6 +518,10 @@ function App() {
       if (sourceConflict) openSourceConflict(sourceConflict.message.slice('SKILL_SOURCE_TARGET_DIFFERS|'.length))
       const otherErrors = errors.filter(item => item.message !== sourceConflict?.message)
       if (otherErrors.length === 0) return
+      if (otherErrors.every(item => isOperationBusyError(item.message))) {
+        setError(otherErrors[0].message)
+        return
+      }
       const head = otherErrors[0]
       const more =
         otherErrors.length > 1
@@ -807,14 +819,19 @@ function App() {
       .finally(() => setGithubProxyConfigLoaded(true))
   }, [isTauri, invokeTauri])
 
+  const autoUpdateConfigSequence = useRef(0)
+  const updatesOpen = activeView === 'manage' && managementTab === 'updates'
   useEffect(() => {
-    if (!isTauri) return
+    if (!isTauri || (!updatesOpen && autoUpdateConfigSequence.current > 0)) return
+    const sequence = ++autoUpdateConfigSequence.current
     invokeTauri<AutoUpdateConfigDto>('get_auto_update_config')
-      .then((config) => setAutoUpdateConfig(config))
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : String(err))
+      .then((config) => {
+        if (sequence === autoUpdateConfigSequence.current) setAutoUpdateConfig(config)
       })
-  }, [isTauri, invokeTauri])
+      .catch((err) => {
+        if (sequence === autoUpdateConfigSequence.current) setError(err instanceof Error ? err.message : String(err))
+      })
+  }, [isTauri, invokeTauri, updatesOpen])
 
   useEffect(() => {
     if (!isTauri) return
@@ -868,9 +885,38 @@ function App() {
     setSuccessToastMessage(null)
   }, [successToastMessage])
 
+  const readAutoUpdateStatus = useCallback(
+    () => invokeTauri<AutoUpdateRuntimeDto>('get_auto_update_runtime'),
+    [invokeTauri],
+  )
+  const showBusyNotice = useCallback(async (message: string) => {
+    const runtime = await readAutoUpdateStatus().catch(() => null)
+    const id = 'skills-operation-busy'
+    if (runtime?.last_status !== 'running') {
+      toast.info(formatErrorMessage(message), { id, duration: 3800, description: undefined, action: undefined })
+      return
+    }
+    const { completed, total } = getAutoUpdateCheckProgress(runtime)
+    const name = runtime.progress?.running?.name
+    toast.info(total > 0
+      ? t('autoUpdateBusyProgress', { completed, total })
+      : t('updatesLayout.currentRun'), {
+      id,
+      duration: 6000,
+      descriptionClassName: 'whitespace-pre-line',
+      description: [name && t('autoUpdateBusyItem', { name }), t('autoUpdateBusyRetry')].filter(Boolean).join('\n'),
+      action: {
+        label: t('autoUpdateViewProgress'),
+        onClick: () => navigateWorkspace(() => openManagementTab('updates')),
+      },
+    })
+  }, [formatErrorMessage, navigateWorkspace, openManagementTab, readAutoUpdateStatus, t])
+
   useEffect(() => {
     if (!error) return
-    if (error.startsWith('SKILL_SOURCE_TARGET_DIFFERS|')) {
+    if (isOperationBusyError(error)) {
+      void showBusyNotice(error)
+    } else if (error.startsWith('SKILL_SOURCE_TARGET_DIFFERS|')) {
       openSourceConflict(error.slice('SKILL_SOURCE_TARGET_DIFFERS|'.length))
     } else {
       const msg = formatErrorMessage(error)
@@ -878,7 +924,7 @@ function App() {
     }
     setError(null)
     setActionMessage(null)
-  }, [error, formatErrorMessage, openSourceConflict])
+  }, [error, formatErrorMessage, openSourceConflict, showBusyNotice])
 
   const toolInfos = useMemo(() => toolStatus?.tools ?? [], [toolStatus])
   const enabledToolInfos = useMemo(
@@ -1179,6 +1225,7 @@ function App() {
   const [githubProxyConfigLoaded, setGithubProxyConfigLoaded] = useState(false)
   const [autoUpdateConfig, setAutoUpdateConfig] =
     useState<AutoUpdateConfigDto | null>(null)
+  const [autoUpdateSaving, setAutoUpdateSaving] = useState(false)
   const [autoUpdateTriggering, setAutoUpdateTriggering] = useState(false)
   const updaterProxyOptions = useMemo(
     () => buildUpdaterProxyOptions(githubProxyConfig.enabled, githubProxyConfig.url),
@@ -1236,10 +1283,6 @@ function App() {
     }
   }, [updaterProxyOptions])
 
-  const readAutoUpdateStatus = useCallback(
-    () => invokeTauri<AutoUpdateRuntimeDto>('get_auto_update_runtime'),
-    [invokeTauri],
-  )
   const receiveAutoUpdateStatus = useCallback((runtime: AutoUpdateRuntimeDto) => {
     setAutoUpdateConfig((current) => current ? { ...current, ...runtime } : current)
   }, [])
@@ -1464,7 +1507,7 @@ function App() {
           ? Math.max(1, Math.ceil(normalizedIntervalValue / 60))
           : normalizedIntervalValue
       const previousEnabled = autoUpdateConfig?.enabled
-      setAutoUpdateConfig((prev) => ({
+      if (!isTauri) setAutoUpdateConfig((prev) => ({
         enabled,
         interval_hours: normalizedIntervalHours,
         schedule_type: schedule.scheduleType,
@@ -1492,7 +1535,9 @@ function App() {
           pending: [],
         },
       }))
-      if (!isTauri) return
+      if (!isTauri || autoUpdateSaving) return
+      ++autoUpdateConfigSequence.current
+      setAutoUpdateSaving(true)
       try {
         const updated = await invokeTauri<AutoUpdateConfigDto>(
           'set_auto_update_config',
@@ -1505,16 +1550,23 @@ function App() {
             dailyTime: normalizedDailyTime,
           },
         )
+        ++autoUpdateConfigSequence.current
         setAutoUpdateConfig(updated)
-        setSuccessToastMessage(t(getAutoUpdateToastKey(previousEnabled, enabled)))
+        if (updated.task_registered !== enabled) {
+          setError(t(enabled ? 'autoUpdateTaskNeedsAttentionHint' : 'autoUpdateTaskUnexpectedHint'))
+        } else {
+          setSuccessToastMessage(t(getAutoUpdateToastKey(previousEnabled, enabled)))
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
-        void invokeTauri<AutoUpdateConfigDto>('get_auto_update_config')
+        await invokeTauri<AutoUpdateConfigDto>('get_auto_update_config')
           .then((config) => setAutoUpdateConfig(config))
           .catch(() => {})
+      } finally {
+        setAutoUpdateSaving(false)
       }
     },
-    [autoUpdateConfig?.enabled, invokeTauri, isTauri, t],
+    [autoUpdateConfig?.enabled, autoUpdateSaving, invokeTauri, isTauri, t],
   )
   const handleTriggerAutoUpdateTaskNow = useCallback(async () => {
     if (!isTauri || autoUpdateTriggering) return
@@ -3162,7 +3214,7 @@ function App() {
           totals.failed += 1
           collectedErrors.push({
             title: t('errors.importFailedTitle', { name: candidate.name }),
-            message: formatErrorMessage(raw),
+            message: raw,
           })
         }
       }
@@ -3693,9 +3745,7 @@ function App() {
 
   const handleManagementTabChange = (tab: ManagementTab) => {
     if (tab === 'tags' && activeView === 'manage' && managementTab === 'tags') refreshLibrary()
-    setShowAddModal(false)
-    setManagementTab(tab)
-    setActiveView('manage')
+    openManagementTab(tab)
   }
 
   const installationSettings = <AddInstallSettings
@@ -4116,6 +4166,7 @@ function App() {
                   autoUpdateConfig={autoUpdateConfig}
                   onAutoUpdateConfigChange={handleAutoUpdateConfigChange}
                   onRunAutoUpdateNow={handleTriggerAutoUpdateTaskNow}
+                  autoUpdateSaving={autoUpdateSaving}
                   autoUpdateTriggering={autoUpdateTriggering}
                   t={t}
                 />

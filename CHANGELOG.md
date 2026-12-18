@@ -4,7 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Scheduled updates respect the auto-update switch. Running an update once leaves the schedule unchanged. The Updates page can remove a leftover task or restore a missing one.
+- Automatic updates show completed checks out of the total, including failed checks. The page distinguishes this progress from manual checks.
+- When an automatic update blocks an action, the notification shows the current Skill, progress, and a link to Updates.
+
 ## [1.2.0]
+
+> **Known issue** In v1.2.0, running an update once could leave a scheduled task active while automatic updates appeared off. The checked count could show the entire queue before it finished.
 
 ### Added
 

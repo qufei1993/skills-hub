@@ -17,6 +17,7 @@ import UpdateCandidates from './UpdateCandidates'
 import type { useUpdateCheck } from './workspace/useUpdateCheck'
 import type { UpdateCandidate } from './workspace/contentCheck'
 import {
+  getAutoUpdateCheckProgress,
   getAutoUpdateTaskStatusKey,
   isAutoUpdatePossiblyStalled,
   parseAutoUpdateFailureItems,
@@ -46,6 +47,7 @@ type UpdatesPageProps = {
     schedule: AutoUpdateScheduleInput,
   ) => void
   onRunAutoUpdateNow: () => void
+  autoUpdateSaving?: boolean
   autoUpdateTriggering: boolean
   t: TFunction
 }
@@ -61,6 +63,7 @@ const UpdatesPage = ({
   autoUpdateConfig,
   onAutoUpdateConfigChange,
   onRunAutoUpdateNow,
+  autoUpdateSaving = false,
   autoUpdateTriggering,
   t,
 }: UpdatesPageProps) => {
@@ -107,7 +110,7 @@ const UpdatesPage = ({
   const checkReady = updateCheck.state.checkedAt !== null && !updateCheck.state.fromCache &&
     !updateCheck.state.cancelled && !updateCheck.state.stale && !updateCheck.state.lastApply?.reloadError
   const updateBlocked = autoUpdateButtonBusy || updateCheck.state.phase !== 'idle' || !checkReady || !updatePlans.length
-  const updateHint = t(`updatesWorkflow.${updateCheck.state.eligibleCount === 0 ? 'noSkillsHint' : !checkReady ? 'updateCheckRequired' : !updatePlans.length ? 'updateNoChanges' : 'updateScopeHint'}`)
+  const updateHint = autoUpdateButtonBusy ? t('updatesWorkflow.manualWaiting') : t(`updatesWorkflow.${updateCheck.state.eligibleCount === 0 ? 'noSkillsHint' : !checkReady ? 'updateCheckRequired' : !updatePlans.length ? 'updateNoChanges' : 'updateScopeHint'}`)
   const autoUpdateLastRun = autoUpdateConfig?.last_run_at
     ? new Date(autoUpdateConfig.last_run_at).toLocaleString()
     : t('autoUpdateNeverRun')
@@ -137,6 +140,8 @@ const UpdatesPage = ({
     autoUpdateEnabled,
     autoUpdateConfig?.task_registered ?? false,
   )
+  const scheduleMismatch = taskStatusKey === 'autoUpdateTaskUnexpected' || taskStatusKey === 'autoUpdateTaskNeedsAttention'
+  const scheduleBusy = autoUpdateButtonBusy || updateCheck.state.phase !== 'idle' || autoUpdateSaving
   const autoUpdateProgress = autoUpdateConfig?.progress
   const hasStructuredProgress =
     Boolean(autoUpdateProgress?.total) ||
@@ -154,6 +159,9 @@ const UpdatesPage = ({
         running: null,
         pending: [],
       }
+  const { completed, total } = getAutoUpdateCheckProgress(autoUpdateConfig)
+  const showProgress = autoUpdateRunning || autoUpdateConfig?.last_status === 'stopped'
+  const checked = showProgress ? completed : autoUpdateConfig?.last_checked ?? 0
   const autoUpdateStatusClass =
     autoUpdateConfig?.last_status === 'error' || autoUpdateConfig?.last_status === 'partial'
       ? 'is-error'
@@ -177,9 +185,7 @@ const UpdatesPage = ({
     ? t('autoUpdateStalledHint')
     : autoUpdateRunningLong
       ? t('autoUpdateLongRunningHint')
-      : taskStatusKey === 'autoUpdateTaskNeedsAttention'
-        ? t('autoUpdateTaskNeedsAttentionHint')
-        : ''
+      : ''
 
   const handleCopyRunLog = async () => {
     if (!autoUpdateConfig || !autoUpdateHasRun) return
@@ -189,7 +195,7 @@ const UpdatesPage = ({
         startedAt: autoUpdateConfig.last_started_at,
         finishedAt: autoUpdateConfig.last_finished_at,
         status: autoUpdateConfig.last_status,
-        checked: autoUpdateConfig.last_checked,
+        checked,
         unchanged: autoUpdateConfig.last_unchanged,
         updated: autoUpdateConfig.last_updated,
         failed: autoUpdateConfig.last_failed,
@@ -256,18 +262,27 @@ const UpdatesPage = ({
                 className={`settings-toggle updates-toggle${autoUpdateEnabled ? ' checked' : ''}`}
                 aria-label={t('autoUpdateSkills')}
                 aria-pressed={autoUpdateEnabled}
-                disabled={updateCheck.state.phase !== 'idle'}
+                disabled={scheduleBusy}
                 onClick={() => onAutoUpdateConfigChange(!autoUpdateEnabled, autoUpdateSchedule)}
               >
                 <span className="settings-toggle-knob" />
               </button>
             </div>
             <p className="updates-automation-description">{t('updatesLayout.automationDescription')}</p>
-            <div className={`updates-task-line${taskStatusKey === 'autoUpdateTaskNeedsAttention' ? ' attention' : ''}`}>
+            <div className={`updates-task-line${scheduleMismatch ? ' attention' : ''}`}>
               <span className={`updates-task-dot${taskStatusKey === 'autoUpdateTaskReady' ? ' ready' : ''}`} aria-hidden="true" />
               {t('autoUpdateTaskStatus', { status: t(taskStatusKey) })}
             </div>
 
+            {scheduleMismatch && !autoUpdateSaving ? (
+              <div className="updates-run-plan">
+                <p>{t(autoUpdateEnabled ? 'autoUpdateTaskNeedsAttentionHint' : 'autoUpdateTaskUnexpectedHint')}</p>
+                <button type="button" className="btn btn-secondary btn-sm" disabled={scheduleBusy}
+                  onClick={() => onAutoUpdateConfigChange(autoUpdateEnabled, autoUpdateSchedule)}>
+                  {t(autoUpdateEnabled ? 'autoUpdateRestoreTask' : 'autoUpdateRemoveTask')}
+                </button>
+              </div>
+            ) : null}
             <details className="updates-schedule-panel">
               <summary>
                 <span>{t('autoUpdateScheduleTitle')}</span>
@@ -277,6 +292,7 @@ const UpdatesPage = ({
               <div className="settings-segmented updates-segmented" role="group" aria-label={t('autoUpdateScheduleMode')}>
                 <button
                   type="button"
+                  disabled={scheduleBusy}
                   className={autoUpdateScheduleType === 'interval' ? 'active' : ''}
                   aria-pressed={autoUpdateScheduleType === 'interval'}
                   onClick={() => {
@@ -290,6 +306,7 @@ const UpdatesPage = ({
                 </button>
                 <button
                   type="button"
+                  disabled={scheduleBusy}
                   className={autoUpdateScheduleType === 'daily' ? 'active' : ''}
                   aria-pressed={autoUpdateScheduleType === 'daily'}
                   onClick={() => {
@@ -306,6 +323,7 @@ const UpdatesPage = ({
                 {autoUpdateScheduleType === 'interval' ? (
                   <>
                     <input
+                      disabled={scheduleBusy}
                       id="settings-auto-update-interval"
                       aria-label={t('updatesLayout.intervalValue')}
                       key={`interval-${autoUpdateIntervalUnit}-${autoUpdateIntervalValue}`}
@@ -317,7 +335,7 @@ const UpdatesPage = ({
                       defaultValue={autoUpdateIntervalValue}
                       onBlur={(event) => {
                         const next = Number(event.currentTarget.value)
-                        if (!Number.isNaN(next)) {
+                        if (!Number.isNaN(next) && next !== autoUpdateIntervalValue) {
                           onAutoUpdateConfigChange(autoUpdateEnabled, {
                             ...autoUpdateSchedule,
                             intervalValue: next,
@@ -326,6 +344,7 @@ const UpdatesPage = ({
                       }}
                     />
                     <select
+                      disabled={scheduleBusy}
                       className="settings-select settings-unit-select"
                       aria-label={t('updatesLayout.intervalUnit')}
                       value={autoUpdateIntervalUnit}
@@ -343,6 +362,7 @@ const UpdatesPage = ({
                   </>
                 ) : (
                   <input
+                    disabled={scheduleBusy}
                     id="settings-auto-update-daily-time"
                     aria-label={t('updatesLayout.dailyTime')}
                     key={`daily-${autoUpdateDailyTime}`}
@@ -350,6 +370,7 @@ const UpdatesPage = ({
                     type="time"
                     defaultValue={autoUpdateDailyTime}
                     onBlur={(event) => {
+                      if (event.currentTarget.value === autoUpdateDailyTime) return
                       onAutoUpdateConfigChange(autoUpdateEnabled, {
                         ...autoUpdateSchedule,
                         dailyTime: event.currentTarget.value,
@@ -359,7 +380,7 @@ const UpdatesPage = ({
                 )}
 
               </div>
-              <div className="updates-run-plan"><p>{t('updatesWorkflow.runPlanHint')}</p><button className="btn btn-secondary btn-sm" type="button" disabled={autoUpdateButtonBusy || updateCheck.state.phase !== 'idle'} onClick={onRunAutoUpdateNow}>{t(autoUpdateButtonBusy ? 'autoUpdateRunningButton' : autoUpdateStalled ? 'autoUpdateRetryUpdate' : 'updatesWorkflow.runPlan')}</button></div>
+              <div className="updates-run-plan"><p>{t('updatesWorkflow.runPlanHint')}</p><button className="btn btn-secondary btn-sm" type="button" disabled={scheduleBusy} onClick={onRunAutoUpdateNow}>{t(autoUpdateButtonBusy ? 'autoUpdateRunningButton' : autoUpdateStalled ? 'autoUpdateRetryUpdate' : 'updatesWorkflow.runPlan')}</button></div>
             </details>
           </section>
 
@@ -376,7 +397,7 @@ const UpdatesPage = ({
               <div className="updates-stat-grid">
                 <div>
                   <span>{t('autoUpdateCheckedShort')}</span>
-                  <strong>{autoUpdateConfig?.last_checked ?? 0}</strong>
+                  <strong>{showProgress && total > 0 ? `${checked}/${total}` : checked}</strong>
                   <small>{t('autoUpdateCheckedDescription')}</small>
                 </div>
                 <div>

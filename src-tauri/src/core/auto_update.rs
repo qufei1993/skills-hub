@@ -145,6 +145,10 @@ fn record_auto_update_stopped(store: &SkillStore, config: &mut AutoUpdateConfig)
     store.set_settings(&[
         (AUTO_UPDATE_LAST_FINISHED_AT_KEY, &finished_at.to_string()),
         (
+            AUTO_UPDATE_LAST_CHECKED_KEY,
+            &config.last_checked.to_string(),
+        ),
+        (
             AUTO_UPDATE_LAST_UNCHANGED_KEY,
             &config.last_unchanged.to_string(),
         ),
@@ -159,11 +163,12 @@ fn record_auto_update_stopped(store: &SkillStore, config: &mut AutoUpdateConfig)
     Ok(())
 }
 
+fn auto_update_enabled(store: &SkillStore) -> Result<bool> {
+    Ok(store.get_setting(AUTO_UPDATE_ENABLED_KEY)?.as_deref() == Some("true"))
+}
+
 fn read_auto_update_config(store: &SkillStore) -> Result<AutoUpdateConfig> {
-    let enabled = store
-        .get_setting(AUTO_UPDATE_ENABLED_KEY)?
-        .map(|v| v == "true")
-        .unwrap_or(false);
+    let enabled = auto_update_enabled(store)?;
     let interval_hours = store
         .get_setting(AUTO_UPDATE_INTERVAL_HOURS_KEY)?
         .and_then(|v| v.parse::<i64>().ok())
@@ -196,6 +201,12 @@ fn read_auto_update_config(store: &SkillStore) -> Result<AutoUpdateConfig> {
         None => 0,
     };
     let mut progress = parse_progress_setting(store)?;
+    let last_checked =
+        if matches!(last_status.as_deref(), Some("running" | "stopped")) && progress.total > 0 {
+            progress.succeeded.len() + progress.failed.len()
+        } else {
+            last_checked
+        };
     if progress_is_empty(&progress) {
         progress = legacy_error_progress(store, last_checked, last_error.as_deref())?;
     }
@@ -226,30 +237,32 @@ pub fn set_auto_update_config(
 ) -> Result<AutoUpdateConfig> {
     validate_schedule(&config.schedule)?;
     let interval_hours = schedule_to_legacy_interval_hours(&config.schedule);
-    store.set_setting(
-        AUTO_UPDATE_ENABLED_KEY,
-        if config.enabled { "true" } else { "false" },
-    )?;
-    store.set_setting(AUTO_UPDATE_INTERVAL_HOURS_KEY, &interval_hours.to_string())?;
-    store.set_setting(
-        AUTO_UPDATE_SCHEDULE_TYPE_KEY,
-        match config.schedule.schedule_type {
-            AutoUpdateScheduleType::Interval => "interval",
-            AutoUpdateScheduleType::Daily => "daily",
-        },
-    )?;
-    store.set_setting(
-        AUTO_UPDATE_INTERVAL_VALUE_KEY,
-        &config.schedule.interval_value.to_string(),
-    )?;
-    store.set_setting(
-        AUTO_UPDATE_INTERVAL_UNIT_KEY,
-        match config.schedule.interval_unit {
-            AutoUpdateIntervalUnit::Minutes => "minutes",
-            AutoUpdateIntervalUnit::Hours => "hours",
-        },
-    )?;
-    store.set_setting(AUTO_UPDATE_DAILY_TIME_KEY, &config.schedule.daily_time)?;
+    store.set_settings(&[
+        (
+            AUTO_UPDATE_ENABLED_KEY,
+            if config.enabled { "true" } else { "false" },
+        ),
+        (AUTO_UPDATE_INTERVAL_HOURS_KEY, &interval_hours.to_string()),
+        (
+            AUTO_UPDATE_SCHEDULE_TYPE_KEY,
+            match config.schedule.schedule_type {
+                AutoUpdateScheduleType::Interval => "interval",
+                AutoUpdateScheduleType::Daily => "daily",
+            },
+        ),
+        (
+            AUTO_UPDATE_INTERVAL_VALUE_KEY,
+            &config.schedule.interval_value.to_string(),
+        ),
+        (
+            AUTO_UPDATE_INTERVAL_UNIT_KEY,
+            match config.schedule.interval_unit {
+                AutoUpdateIntervalUnit::Minutes => "minutes",
+                AutoUpdateIntervalUnit::Hours => "hours",
+            },
+        ),
+        (AUTO_UPDATE_DAILY_TIME_KEY, &config.schedule.daily_time),
+    ])?;
     get_auto_update_config(store)
 }
 
@@ -291,7 +304,7 @@ pub fn run_auto_update_now<R: tauri::Runtime>(
     record_auto_update_started(store, entries.len())?;
     record_auto_update_progress_snapshot(store, &progress)?;
     let mut result = AutoUpdateRunResult {
-        checked: entries.len(),
+        checked: 0,
         unchanged: 0,
         updated: 0,
         failed: 0,
@@ -335,6 +348,7 @@ pub fn run_auto_update_now<R: tauri::Runtime>(
                 });
             }
         }
+        result.checked += 1;
         progress.running = None;
         result.progress = progress.clone();
         record_auto_update_progress(store, &result)?;
@@ -345,15 +359,7 @@ pub fn run_auto_update_now<R: tauri::Runtime>(
 }
 
 pub fn trigger_auto_update(store: &SkillStore) -> Result<()> {
-    use super::system_scheduler::{
-        current_scheduler_config, install_auto_update_task, trigger_auto_update_task_now,
-    };
-    trigger_auto_update_with(store, || {
-        let config = read_auto_update_config(store)?;
-        let scheduler_config = current_scheduler_config(config.schedule)?;
-        install_auto_update_task(&scheduler_config)?;
-        trigger_auto_update_task_now()
-    })
+    trigger_auto_update_with(store, super::system_scheduler::trigger_auto_update_task_now)
 }
 
 fn trigger_auto_update_with(
@@ -373,7 +379,6 @@ fn trigger_auto_update_with(
     }
     record_auto_update_triggered(store)?;
     let started_at = read_auto_update_config(store)?.last_started_at;
-    // The scheduler may start the worker before its trigger command returns.
     drop(lock);
     if let Err(error) = trigger() {
         match OperationLock::acquire_in(data_dir, OperationKind::AutoUpdate) {
@@ -406,39 +411,42 @@ pub fn record_auto_update_triggered(store: &SkillStore) -> Result<()> {
     )
 }
 
-fn record_auto_update_started(store: &SkillStore, checked: usize) -> Result<()> {
-    let started_at = now_ms();
-    store.set_setting(AUTO_UPDATE_LAST_RUN_AT_KEY, &started_at.to_string())?;
-    store.set_setting(AUTO_UPDATE_LAST_STARTED_AT_KEY, &started_at.to_string())?;
-    store.set_setting(AUTO_UPDATE_LAST_FINISHED_AT_KEY, "")?;
-    store.set_setting(AUTO_UPDATE_LAST_STATUS_KEY, "running")?;
-    store.set_setting(AUTO_UPDATE_LAST_CHECKED_KEY, &checked.to_string())?;
-    store.set_setting(AUTO_UPDATE_LAST_UNCHANGED_KEY, "0")?;
-    store.set_setting(AUTO_UPDATE_LAST_UPDATED_KEY, "0")?;
-    store.set_setting(AUTO_UPDATE_LAST_FAILED_KEY, "0")?;
-    store.set_setting(AUTO_UPDATE_LAST_ERROR_KEY, "")?;
-    record_auto_update_progress_snapshot(
-        store,
-        &AutoUpdateProgressSnapshot {
-            total: checked,
-            ..AutoUpdateProgressSnapshot::default()
-        },
-    )?;
-    Ok(())
+fn record_auto_update_started(store: &SkillStore, total: usize) -> Result<()> {
+    let started_at = now_ms().to_string();
+    let progress = AutoUpdateProgressSnapshot {
+        total,
+        ..Default::default()
+    };
+    store.set_settings(&[
+        (AUTO_UPDATE_LAST_RUN_AT_KEY, &started_at),
+        (AUTO_UPDATE_LAST_STARTED_AT_KEY, &started_at),
+        (AUTO_UPDATE_LAST_FINISHED_AT_KEY, ""),
+        (AUTO_UPDATE_LAST_STATUS_KEY, "running"),
+        (AUTO_UPDATE_LAST_CHECKED_KEY, "0"),
+        (AUTO_UPDATE_LAST_UNCHANGED_KEY, "0"),
+        (AUTO_UPDATE_LAST_UPDATED_KEY, "0"),
+        (AUTO_UPDATE_LAST_FAILED_KEY, "0"),
+        (AUTO_UPDATE_LAST_ERROR_KEY, ""),
+        (AUTO_UPDATE_PROGRESS_KEY, &serde_json::to_string(&progress)?),
+    ])
 }
 
 fn record_auto_update_progress(store: &SkillStore, result: &AutoUpdateRunResult) -> Result<()> {
-    store.set_setting(AUTO_UPDATE_LAST_STATUS_KEY, "running")?;
-    store.set_setting(AUTO_UPDATE_LAST_CHECKED_KEY, &result.checked.to_string())?;
-    store.set_setting(
-        AUTO_UPDATE_LAST_UNCHANGED_KEY,
-        &result.unchanged.to_string(),
-    )?;
-    store.set_setting(AUTO_UPDATE_LAST_UPDATED_KEY, &result.updated.to_string())?;
-    store.set_setting(AUTO_UPDATE_LAST_FAILED_KEY, &result.failed.to_string())?;
-    store.set_setting(AUTO_UPDATE_LAST_ERROR_KEY, &result.errors.join("\n"))?;
-    record_auto_update_progress_snapshot(store, &result.progress)?;
-    Ok(())
+    store.set_settings(&[
+        (AUTO_UPDATE_LAST_STATUS_KEY, "running"),
+        (AUTO_UPDATE_LAST_CHECKED_KEY, &result.checked.to_string()),
+        (
+            AUTO_UPDATE_LAST_UNCHANGED_KEY,
+            &result.unchanged.to_string(),
+        ),
+        (AUTO_UPDATE_LAST_UPDATED_KEY, &result.updated.to_string()),
+        (AUTO_UPDATE_LAST_FAILED_KEY, &result.failed.to_string()),
+        (AUTO_UPDATE_LAST_ERROR_KEY, &result.errors.join("\n")),
+        (
+            AUTO_UPDATE_PROGRESS_KEY,
+            &serde_json::to_string(&result.progress)?,
+        ),
+    ])
 }
 
 fn record_auto_update_progress_snapshot(
@@ -452,15 +460,25 @@ fn record_auto_update_progress_snapshot(
     Ok(())
 }
 
-pub fn run_due_auto_update<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+pub(crate) fn should_run_background_update(
     store: &SkillStore,
-) -> Result<Option<AutoUpdateRunResult>> {
-    let config = get_auto_update_config(store)?;
-    if !is_auto_update_due(&config, now_ms()) {
-        return Ok(None);
+    args: impl IntoIterator<Item = String>,
+) -> Result<bool> {
+    let mut scheduled = false;
+    for arg in args {
+        match arg.as_str() {
+            "--run-once" => return Ok(true),
+            "--scheduled" | "--force" => scheduled = true,
+            _ => {}
+        }
     }
-    run_auto_update_now(app, store).map(Some)
+    if scheduled {
+        return auto_update_enabled(store);
+    }
+    Ok(is_auto_update_due(
+        &read_auto_update_config(store)?,
+        now_ms(),
+    ))
 }
 
 fn record_auto_update_result(store: &SkillStore, result: &AutoUpdateRunResult) -> Result<()> {
