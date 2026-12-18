@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Import Skills from Gitee and GitLab.com using repository, folder, or SKILL.md links. GitLab subgroup paths are preserved during installation, updates, and device sync. Thanks to [@nightfall-yl](https://github.com/nightfall-yl) for [#228](https://github.com/qufei1993/skills-hub/pull/228).
+
 ### Fixed
 
 - Scheduled updates respect the auto-update switch. Running an update once leaves the schedule unchanged. The Updates page can remove a leftover task or restore a missing one.

@@ -1130,3 +1130,105 @@ fn collection_installs_same_named_upstream_skills_at_distinct_local_names() {
     assert_ne!(ids[0], ids[1]);
     assert_eq!(service.store().list_skills().unwrap().len(), 3);
 }
+
+#[test]
+fn hosted_git_links_install_and_refresh_only_the_requested_skill() {
+    const CHILD: &str = "SKILLS_HUB_TEST_HOSTED_INSTALL";
+    const TEST: &str =
+        "services::tests::install::hosted_git_links_install_and_refresh_only_the_requested_skill";
+    const PATH: &str = "skills/demo";
+    let cases = [
+        (
+            "https://gitlab.com/group/team/tools.git",
+            "gitlab.com/group/team/tools/-/tree/release/skills/demo",
+        ),
+        (
+            "https://gitee.com/group/tools.git",
+            "https://gitee.com/group/tools/blob/release/skills/demo/SKILL.md",
+        ),
+    ];
+    // Scope remote rewrites to this child. Only the file transport is available to Git.
+    let Some(root) = std::env::var_os(CHILD) else {
+        let root = TempDir::new().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, root.path())
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.path().join("empty-config"))
+            .env("GIT_CONFIG_COUNT", cases.len().to_string());
+        for (index, (remote, _)) in cases.iter().enumerate() {
+            let repo = root.path().join(index.to_string());
+            write_skill(&repo.join("skills/other"), "other");
+            init_git_repo(&repo);
+            let git = git2::Repository::open(&repo).unwrap();
+            let default_ref = git.head().unwrap().name().unwrap().to_owned();
+            git.branch(
+                "release",
+                &git.head().unwrap().peel_to_commit().unwrap(),
+                false,
+            )
+            .unwrap();
+            git.set_head("refs/heads/release").unwrap();
+            write_skill(&repo.join(PATH), "demo");
+            commit_git_changes(&repo);
+            git.set_head(&default_ref).unwrap();
+            let local = reqwest::Url::from_directory_path(&repo).unwrap();
+            child
+                .env(
+                    format!("GIT_CONFIG_KEY_{index}"),
+                    format!("url.{local}.insteadOf"),
+                )
+                .env(format!("GIT_CONFIG_VALUE_{index}"), remote);
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    for (index, (remote, input)) in cases.iter().enumerate() {
+        let fixture = Fixture::new();
+        let service = fixture.open();
+        set_github_proxy_url(service.store(), "").unwrap();
+        service
+            .store()
+            .set_setting("git_cache_ttl_secs", "0")
+            .unwrap();
+        let request = InstallRequest::parse(input).unwrap();
+        let preview = service
+            .git_install_preview_with_cancel(input, None, None)
+            .unwrap();
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].candidate.subpath, PATH);
+        let installed = service.install(request.with_subpath(PATH)).unwrap();
+        assert_eq!(installed.action, InstallAction::Installed);
+        let record = service
+            .store()
+            .get_skill_by_id(&installed.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.source_ref.as_deref(), Some(*input));
+        let check = crate::core::installer::git_check_source(&record).unwrap();
+        assert_eq!(check.clone_url, *remote);
+        assert_eq!(check.branch.as_deref(), Some("release"));
+        assert_eq!(check.subpath, PATH);
+        let repo = Path::new(&root).join(index.to_string());
+        git2::Repository::open(&repo)
+            .unwrap()
+            .set_head("refs/heads/release")
+            .unwrap();
+        fs::write(repo.join(PATH).join("new.txt"), "updated").unwrap();
+        commit_git_changes(&repo);
+        let updated = service.update(installed.id.into()).unwrap();
+        assert!(updated.changed);
+        assert_eq!(
+            fs::read_to_string(Path::new(&installed.central_path).join("new.txt")).unwrap(),
+            "updated"
+        );
+    }
+}

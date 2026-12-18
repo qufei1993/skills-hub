@@ -9,6 +9,7 @@ pub mod cli_terminal;
 pub mod content_hash;
 pub mod device_sync;
 pub mod git_fetcher;
+pub(crate) mod git_source;
 pub mod github_download;
 pub mod github_search;
 pub mod github_token;

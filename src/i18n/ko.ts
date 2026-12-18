@@ -1318,7 +1318,7 @@ export const ko = {
     "create": "만들기",
     "detectingTools": "설치된 도구를 감지하는 중...",
     "importTitle": "기존 스킬 가져오기",
-    "gitInstallHelp": "저장소에서 SKILL.md를 읽고 하나 이상의 스킬을 감지합니다.",
+    "gitInstallHelp": "Git 저장소 주소 또는 GitHub, GitLab.com, Gitee의 스킬 폴더나 SKILL.md 링크를 붙여넣으세요.",
     "localInstallHelp": "SKILL.md가 포함된 폴더나 여러 스킬이 포함된 상위 폴더를 선택하세요.",
     "importSummary": "가져와 도구에 동기화할 스킬을 선택하세요.",
     "importAndSync": "가져오기 및 동기화",
