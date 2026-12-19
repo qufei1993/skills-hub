@@ -33,6 +33,11 @@ const renderModal = ({
   )
 
 describe('AddSkillModal source validation', () => {
+  it('shows Git link guidance only on the Git tab', () => {
+    expect(renderModal({ addModalTab: 'git' })).toContain('gitInstallHelp')
+    expect(renderModal({ addModalTab: 'local' })).toContain('installFlow.detectHint')
+  })
+
   it.each([
     ['git', { gitUrl: '   ' }],
     ['local', { localPath: '   ' }],

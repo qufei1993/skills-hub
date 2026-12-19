@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 支持通过 Gitee 和 GitLab.com 的仓库地址、目录或 SKILL.md 链接导入 Skill。可直接粘贴带 `ref_type=heads` 的 GitLab 链接，支持中文目录和含斜杠的分支名。安装、更新和设备同步时保留 GitLab 的完整子组路径。感谢 [@nightfall-yl](https://github.com/nightfall-yl) 在 [#228](https://github.com/qufei1993/skills-hub/pull/228) 中的贡献。
+
 ### 修复
 
 - 定时更新遵循自动更新开关。立即执行一次不会更改定时计划，可在「更新」页移除残留任务或恢复缺失的任务。

@@ -12,6 +12,7 @@ use super::cancel_token::CancelToken;
 use super::central_repo::{ensure_central_repo, resolve_central_repo_path};
 use super::content_hash::{hash_dir, hash_dir_for_sync_conflict, hash_dir_strict};
 use super::git_fetcher::{clone_or_pull, clone_or_pull_sparse};
+use super::git_source::{git_identity, parse_git_source, GitSource};
 use super::github_download::{
     download_github_directory, parse_github_api_params, GithubDownloadOptions,
 };
@@ -409,7 +410,7 @@ pub fn install_git_skill(
     name: Option<String>,
     cancel: Option<&CancelToken>,
 ) -> Result<InstallResult> {
-    let parsed = parse_github_url(repo_url);
+    let parsed = parse_git_source(repo_url);
     let user_provided_name = name.is_some();
     let mut name = name.unwrap_or_else(|| {
         if let Some(subpath) = &parsed.subpath {
@@ -438,7 +439,6 @@ pub fn install_git_skill(
     // Fast path: for subpath installs, prefer sparse git checkout.
     // The old GitHub Contents API path is much slower on large repos because it performs
     // one directory/file request at a time and can time out before we even attempt git.
-    let github_proxy_url = get_github_proxy_url(store)?;
     let revision;
     if let Some((owner, repo, branch, subpath)) = parse_github_api_params(
         &parsed.clone_url,
@@ -480,6 +480,7 @@ pub fn install_git_skill(
                     "[installer] sparse git checkout failed, falling back to GitHub API download: {:#}",
                     err
                 );
+                let github_proxy_url = get_github_proxy_url(store)?;
                 let github_token = resolve_github_token(store, &SystemGithubTokenStore)?;
                 match download_github_directory(
                     &owner,
@@ -533,12 +534,12 @@ pub fn install_git_skill(
             }
         }
     } else {
-        // Standard git clone path (no subpath or non-GitHub URL)
-        let (repo_dir, rev) = clone_to_cache(
+        let (repo_dir, rev) = clone_to_cache_for_subpath(
             paths,
             store,
             &parsed.clone_url,
             parsed.branch.as_deref(),
+            parsed.subpath.as_deref(),
             cancel,
         )?;
 
@@ -619,83 +620,6 @@ pub fn install_git_skill(
     })
 }
 
-#[derive(Clone, Debug)]
-struct ParsedGitSource {
-    clone_url: String,
-    branch: Option<String>,
-    subpath: Option<String>,
-}
-
-fn parse_github_url(input: &str) -> ParsedGitSource {
-    // Supports:
-    // - https://github.com/owner/repo
-    // - https://github.com/owner/repo.git
-    // - https://github.com/owner/repo/tree/<branch>/<path>
-    // - https://github.com/owner/repo/blob/<branch>/<path>
-    let trimmed = input.trim().trim_end_matches('/');
-
-    // Convenience: allow GitHub shorthand inputs like `owner/repo` (and `owner/repo/tree/<branch>/...`).
-    // This keeps the UI friendly while still allowing local paths or other git remotes.
-    let normalized = if trimmed.starts_with("https://github.com/") {
-        trimmed.to_string()
-    } else if trimmed.starts_with("http://github.com/") {
-        trimmed.replacen("http://github.com/", "https://github.com/", 1)
-    } else if trimmed.starts_with("github.com/") {
-        format!("https://{}", trimmed)
-    } else if looks_like_github_shorthand(trimmed) {
-        format!("https://github.com/{}", trimmed)
-    } else {
-        trimmed.to_string()
-    };
-
-    let trimmed = normalized.trim_end_matches('/');
-    let gh_prefix = "https://github.com/";
-    if !trimmed.starts_with(gh_prefix) {
-        return ParsedGitSource {
-            clone_url: trimmed.to_string(),
-            branch: None,
-            subpath: None,
-        };
-    }
-
-    let rest = &trimmed[gh_prefix.len()..];
-    let parts: Vec<&str> = rest.split('/').collect();
-    if parts.len() < 2 {
-        return ParsedGitSource {
-            clone_url: trimmed.to_string(),
-            branch: None,
-            subpath: None,
-        };
-    }
-
-    let owner = parts[0];
-    let mut repo = parts[1].to_string();
-    if let Some(stripped) = repo.strip_suffix(".git") {
-        repo = stripped.to_string();
-    }
-    let clone_url = format!("https://github.com/{}/{}.git", owner, repo);
-
-    if parts.len() >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
-        let branch = Some(parts[3].to_string());
-        let subpath = if parts.len() > 4 {
-            Some(normalize_github_skill_subpath(&parts[4..].join("/")))
-        } else {
-            None
-        };
-        return ParsedGitSource {
-            clone_url,
-            branch,
-            subpath,
-        };
-    }
-
-    ParsedGitSource {
-        clone_url,
-        branch: None,
-        subpath: None,
-    }
-}
-
 pub(crate) fn same_git_skill_source(
     source: &str,
     source_subpath: Option<&str>,
@@ -720,8 +644,8 @@ pub(crate) fn same_sync_skill_source(
     reference: &str,
     reference_subpath: Option<&str>,
 ) -> bool {
-    let stored = parse_github_url(source);
-    let requested = parse_github_url(reference);
+    let stored = parse_git_source(source);
+    let requested = parse_git_source(reference);
     // An omitted branch follows the repository default; it is not a separate Skill.
     // Preserve explicitly different branches, which may be intentional variants.
     let compatible_branch =
@@ -745,81 +669,12 @@ fn same_git_source(
     subpath: &str,
     compare_revision: bool,
 ) -> bool {
-    fn identity(reference: &str) -> ParsedGitSource {
-        let reference = reference.trim();
-        let normalized = reference
-            .strip_prefix("git@github.com:")
-            .or_else(|| reference.strip_prefix("ssh://git@github.com/"))
-            .map(|path| format!("https://github.com/{path}"));
-        let mut parsed = parse_github_url(normalized.as_deref().unwrap_or(reference));
-        if parsed.clone_url.starts_with("https://github.com/") {
-            parsed.clone_url = parsed.clone_url.to_ascii_lowercase();
-        }
-        parsed
-    }
-    let source = identity(source);
-    let requested = identity(reference);
+    let source = git_identity(source);
+    let requested = git_identity(reference);
     let stored_path = source_subpath.or(source.subpath.as_deref()).unwrap_or(".");
     source.clone_url == requested.clone_url
         && (!compare_revision || source.branch == requested.branch)
         && Path::new(stored_path) == Path::new(subpath)
-}
-
-fn normalize_github_skill_subpath(subpath: &str) -> String {
-    let trimmed = subpath.trim_matches('/');
-    if trimmed.eq_ignore_ascii_case("SKILL.md") {
-        return ".".to_string();
-    }
-    trimmed
-        .strip_suffix("/SKILL.md")
-        .or_else(|| trimmed.strip_suffix("/skill.md"))
-        .unwrap_or(trimmed)
-        .to_string()
-}
-
-fn looks_like_github_shorthand(input: &str) -> bool {
-    if input.is_empty() {
-        return false;
-    }
-    if input.starts_with('/') || input.starts_with('~') || input.starts_with('.') {
-        return false;
-    }
-    // Avoid scp-like ssh URLs (git@github.com:owner/repo) and any explicit schemes.
-    if input.contains("://") || input.contains('@') || input.contains(':') {
-        return false;
-    }
-
-    let parts: Vec<&str> = input.split('/').collect();
-    if parts.len() < 2 {
-        return false;
-    }
-
-    let owner = parts[0];
-    let repo = parts[1];
-    if owner.is_empty()
-        || repo.is_empty()
-        || owner == "."
-        || owner == ".."
-        || repo == "."
-        || repo == ".."
-    {
-        return false;
-    }
-
-    let is_safe_segment = |s: &str| {
-        s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    };
-    if !is_safe_segment(owner) || !is_safe_segment(repo.trim_end_matches(".git")) {
-        return false;
-    }
-
-    // If there are more path parts, only accept the GitHub UI patterns we can parse.
-    if parts.len() > 2 {
-        matches!(parts[2], "tree" | "blob")
-    } else {
-        true
-    }
 }
 
 fn now_ms() -> i64 {
@@ -1699,31 +1554,34 @@ fn stage_skill_source_with_refresh(
                 .source_ref
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("missing source_ref for git skill"))?;
-            let parsed = parse_github_url(repo_url);
+            let parsed = parse_git_source(repo_url);
             let stored_subpath = record
                 .source_subpath
                 .as_deref()
                 .map(|path| path.replace('\\', "/"));
-            let (repo_dir, revision) = if let Some(subpath) = stored_subpath.as_deref() {
-                clone_to_cache_subpath_with_refresh(
-                    paths,
-                    store,
-                    &parsed.clone_url,
-                    parsed.branch.as_deref(),
-                    subpath,
-                    cancel,
-                    refresh,
-                )?
-            } else {
-                clone_to_cache_with_refresh(
-                    paths,
-                    store,
-                    &parsed.clone_url,
-                    parsed.branch.as_deref(),
-                    cancel,
-                    refresh,
-                )?
-            };
+            // A root SKILL.md link can persist "." after the first update.
+            // Keep it for source selection, but only sparse-check out subdirectories.
+            let (repo_dir, revision) =
+                if let Some(subpath) = stored_subpath.as_deref().filter(|path| *path != ".") {
+                    clone_to_cache_subpath_with_refresh(
+                        paths,
+                        store,
+                        &parsed.clone_url,
+                        parsed.branch.as_deref(),
+                        subpath,
+                        cancel,
+                        refresh,
+                    )?
+                } else {
+                    clone_to_cache_with_refresh(
+                        paths,
+                        store,
+                        &parsed.clone_url,
+                        parsed.branch.as_deref(),
+                        cancel,
+                        refresh,
+                    )?
+                };
             let resolved_subpath = resolve_git_skill_subpath(
                 &repo_dir,
                 record,
@@ -1866,7 +1724,7 @@ pub fn list_git_skills(
     repo_url: &str,
     cancel: Option<&CancelToken>,
 ) -> Result<Vec<GitSkillCandidate>> {
-    let parsed = parse_github_url(repo_url);
+    let parsed = parse_git_source(repo_url);
     let (repo_dir, _rev) = clone_to_cache_for_subpath(
         paths,
         store,
@@ -2171,7 +2029,7 @@ pub(crate) fn git_skill_candidate_from_selection(
     subpath: &str,
     cancel: Option<&CancelToken>,
 ) -> Result<GitSkillCandidate> {
-    let parsed = parse_github_url(reference);
+    let parsed = parse_git_source(reference);
     let (repo_dir, _) = clone_to_cache_for_subpath(
         paths,
         store,
@@ -2221,7 +2079,7 @@ pub(crate) fn git_install_content_is_unmodified(
     let Some(reference) = record.source_ref.as_deref() else {
         return Ok(false);
     };
-    let parsed = parse_github_url(reference);
+    let parsed = parse_git_source(reference);
     let (repo_dir, _) = clone_to_cache_for_subpath(
         paths,
         store,
@@ -2301,7 +2159,7 @@ pub fn install_git_skill_from_selection_at_revision(
 ) -> Result<InstallResult> {
     let normalized_subpath = subpath.replace('\\', "/");
     let subpath = normalized_subpath.as_str();
-    let parsed = parse_github_url(repo_url);
+    let parsed = parse_git_source(repo_url);
     let user_provided_name = name.is_some();
     let mut display_name = name.unwrap_or_else(|| {
         if subpath == "." {
@@ -2482,6 +2340,67 @@ fn cache_metadata_path(repo: &Path) -> PathBuf {
 
 static GIT_CACHE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+fn fresh_cache_head(meta_path: &Path, ttl_ms: i64) -> Option<String> {
+    let meta: RepoCacheMeta = serde_json::from_slice(&std::fs::read(meta_path).ok()?).ok()?;
+    meta.head
+        .filter(|_| ttl_ms > 0 && now_ms().saturating_sub(meta.last_fetched_ms) < ttl_ms)
+}
+
+/// A web route does not delimit an unescaped branch name. Only explicit
+/// discovery and install may consult remote refs. Updates reuse the saved URL.
+pub(crate) fn resolve_install_reference(
+    paths: &RuntimePaths,
+    store: &SkillStore,
+    reference: &str,
+    source: GitSource,
+    cancel: Option<&CancelToken>,
+) -> Result<String> {
+    ensure_not_cancelled(cancel)?;
+    let base = reference
+        .strip_suffix("?ref_type=heads")
+        .unwrap_or(reference);
+    let (Some(first), Some(path)) = (source.branch.as_deref(), source.subpath.as_deref()) else {
+        return Ok(base.into());
+    };
+    if path == "."
+        || first.contains('/')
+        || (first.len() == 40 && first.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Ok(base.into());
+    }
+
+    // A recent preview already checked out the ref. Reuse that evidence for
+    // selection, including offline installs and batches from the same folder.
+    let ttl_ms = get_git_cache_ttl_secs(store).saturating_mul(1000);
+    if ttl_ms > 0 {
+        let route = format!("{first}/{path}");
+        for end in route
+            .match_indices('/')
+            .map(|(i, _)| i)
+            .chain([route.len()])
+        {
+            let branch = &route[..end];
+            let subpath = route
+                .get(end + 1..)
+                .filter(|_| super::git_fetcher::system_git_available());
+            let key = repo_cache_key(&source.clone_url, Some(branch), subpath);
+            let meta = paths
+                .git_cache_dir
+                .join(key)
+                .join(".git")
+                .join(LEGACY_CACHE_META);
+            if fresh_cache_head(&meta, ttl_ms).is_some() {
+                return Ok(source.with_branch(base, branch));
+            }
+        }
+    }
+    let proxy = get_github_proxy_url(store)?;
+    match super::git_fetcher::nested_branch(&source.clone_url, first, path, &proxy, cancel)? {
+        Some(branch) => Ok(source.with_branch(base, &branch)),
+        None => Ok(base.into()),
+    }
+}
+
 // Keep discovery, selection validation, and installation scoped to the same source.
 // A full checkout can fail on unrelated LFS assets even when the Skill is ordinary text.
 fn clone_to_cache_for_subpath(
@@ -2530,22 +2449,18 @@ fn clone_to_cache_with_refresh(
     let meta_path = cache_metadata_path(&repo_dir);
 
     if !refresh && repo_dir.join(".git").exists() {
-        if let Ok(meta) = std::fs::read_to_string(&meta_path) {
-            if let Ok(meta) = serde_json::from_str::<RepoCacheMeta>(&meta) {
-                if let Some(head) = meta.head {
-                    let ttl_ms = get_git_cache_ttl_secs(store).saturating_mul(1000);
-                    if ttl_ms > 0 && now_ms().saturating_sub(meta.last_fetched_ms) < ttl_ms {
-                        log::info!(
-                            "[installer] git cache hit (fresh) {}s url={} branch={:?} repo_dir={:?}",
-                            started.elapsed().as_secs_f32(),
-                            clone_url,
-                            branch,
-                            repo_dir
-                        );
-                        return Ok((repo_dir, head));
-                    }
-                }
-            }
+        if let Some(head) = fresh_cache_head(
+            &meta_path,
+            get_git_cache_ttl_secs(store).saturating_mul(1000),
+        ) {
+            log::info!(
+                "[installer] git cache hit (fresh) {}s url={} branch={:?} repo_dir={:?}",
+                started.elapsed().as_secs_f32(),
+                clone_url,
+                branch,
+                repo_dir
+            );
+            return Ok((repo_dir, head));
         }
     }
 
@@ -2622,23 +2537,19 @@ fn clone_to_cache_subpath_with_refresh(
     let meta_path = cache_metadata_path(&repo_dir);
 
     if !refresh && repo_dir.join(".git").exists() && repo_dir.join(subpath).is_dir() {
-        if let Ok(meta) = std::fs::read_to_string(&meta_path) {
-            if let Ok(meta) = serde_json::from_str::<RepoCacheMeta>(&meta) {
-                if let Some(head) = meta.head {
-                    let ttl_ms = get_git_cache_ttl_secs(store).saturating_mul(1000);
-                    if ttl_ms > 0 && now_ms().saturating_sub(meta.last_fetched_ms) < ttl_ms {
-                        log::info!(
-                            "[installer] sparse git cache hit (fresh) {}s url={} branch={:?} subpath={} repo_dir={:?}",
-                            started.elapsed().as_secs_f32(),
-                            clone_url,
-                            branch,
-                            subpath,
-                            repo_dir
-                        );
-                        return Ok((repo_dir, head));
-                    }
-                }
-            }
+        if let Some(head) = fresh_cache_head(
+            &meta_path,
+            get_git_cache_ttl_secs(store).saturating_mul(1000),
+        ) {
+            log::info!(
+                "[installer] sparse git cache hit (fresh) {}s url={} branch={:?} subpath={} repo_dir={:?}",
+                started.elapsed().as_secs_f32(),
+                clone_url,
+                branch,
+                subpath,
+                repo_dir
+            );
+            return Ok((repo_dir, head));
         }
     }
 
@@ -2741,7 +2652,7 @@ pub(crate) struct GitCheckSource {
 }
 
 pub(crate) fn git_check_source(record: &SkillRecord) -> Result<GitCheckSource> {
-    let parsed = parse_github_url(record.source_ref.as_deref().context("missing Git source")?);
+    let parsed = parse_git_source(record.source_ref.as_deref().context("missing Git source")?);
     let resolve_subpath = record.source_subpath.is_none() && parsed.subpath.is_none();
     let subpath = record
         .source_subpath
@@ -2969,7 +2880,7 @@ pub(crate) fn catalog_skill_display_name(
     if !(12..=64).contains(&suffix.len()) || suffix.len() % 4 != 0 {
         return None;
     }
-    let source = parse_github_url(source);
+    let source = parse_git_source(source);
     let repository = source
         .clone_url
         .strip_prefix("https://github.com/")?

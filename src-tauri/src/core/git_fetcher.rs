@@ -862,8 +862,16 @@ fn clone_pinned_commit_via_libgit2(
     Ok(oid.to_string())
 }
 
-/// Resolve remote HEAD without consulting the installation cache.
-pub fn resolve_default_revision(repo_url: &str, proxy_url: Option<&str>) -> Result<String> {
+/// List the advertised refs needed for a user-initiated Git operation.
+fn remote_refs(
+    repo_url: &str,
+    patterns: &[&str],
+    proxy_url: Option<&str>,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<(String, String)>> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        anyhow::bail!("CANCELLED|操作已被用户取消。");
+    }
     if resolve_git_bin().is_none() {
         let mut remote = git2::Remote::create_detached(repo_url)?;
         let connection = remote.connect_auth(
@@ -873,36 +881,70 @@ pub fn resolve_default_revision(repo_url: &str, proxy_url: Option<&str>) -> Resu
                 proxy_url.unwrap_or_default(),
             )),
         )?;
-        return connection
+        // libgit2 advertises all refs. Callers filter by exact name or path boundary.
+        return Ok(connection
             .list()?
             .iter()
-            .find(|head| head.name() == "HEAD")
-            .map(|head| head.oid().to_string())
-            .context("remote default branch is unavailable");
+            .map(|head| (head.oid().to_string(), head.name().to_string()))
+            .collect());
     }
     let mut command = git_cmd_for_remote(proxy_url, Some(repo_url));
-    command.args(["ls-remote", repo_url, "HEAD"]);
+    command.args(["ls-remote", repo_url]).args(patterns);
     let output = run_cmd_with_timeout(
         command,
         git_fetch_timeout(),
-        "resolve default branch".into(),
-        None,
+        "resolve remote refs".into(),
+        cancel,
     )?;
     anyhow::ensure!(
         output.status.success(),
-        "could not resolve default branch: {}",
+        "could not resolve remote refs: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let text = String::from_utf8(output.stdout)?;
-    let revision = text
-        .lines()
-        .find_map(|line| {
-            let (revision, name) = line.split_once('\t')?;
+    Ok(output
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| {
+            let (oid, name) = std::str::from_utf8(line)
+                .ok()?
+                .trim_end()
+                .split_once('\t')?;
+            Some((oid.to_string(), name.to_string()))
+        })
+        .collect())
+}
+
+/// Resolve remote HEAD without consulting the installation cache.
+pub fn resolve_default_revision(repo_url: &str, proxy_url: Option<&str>) -> Result<String> {
+    remote_refs(repo_url, &["HEAD"], proxy_url, None)?
+        .into_iter()
+        .find_map(|(revision, name)| {
             (name == "HEAD"
                 && revision.len() == 40
                 && revision.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| revision.to_lowercase())
         })
-        .context("remote default branch is unavailable")?;
-    Ok(revision)
+        .context("remote default branch is unavailable")
+}
+
+pub(crate) fn nested_branch(
+    repo_url: &str,
+    first: &str,
+    path: &str,
+    proxy_url: &str,
+    cancel: Option<&CancelToken>,
+) -> Result<Option<String>> {
+    let prefix = format!("refs/heads/{first}/");
+    let refs = remote_refs(repo_url, &[&format!("{prefix}*")], Some(proxy_url), cancel)?;
+    Ok(refs
+        .iter()
+        .filter_map(|(_, name)| name.strip_prefix(&prefix))
+        .filter(|suffix| {
+            path == *suffix
+                || path
+                    .strip_prefix(suffix)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        })
+        .max_by_key(|suffix| suffix.len())
+        .map(|suffix| format!("{first}/{suffix}")))
 }

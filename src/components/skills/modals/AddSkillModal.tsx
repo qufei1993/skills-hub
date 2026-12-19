@@ -46,7 +46,7 @@ const AddSkillModal = ({ open, loading, canClose, addModalTab, localPath, gitUrl
           </span>
         </div>
         {error && <p id={`${sourceId}-error`} className="install-source-error" role="alert">{error}</p>}
-        <p className="install-source-help"><Info size={15} aria-hidden="true" /><span>{t(loading ? 'installFlow.detecting' : 'installFlow.detectHint')}</span></p>
+        <p className="install-source-help"><Info size={15} aria-hidden="true" /><span>{t(loading ? 'installFlow.detecting' : local ? 'installFlow.detectHint' : 'gitInstallHelp')}</span></p>
         <footer className="modal-footer">
           <button type="button" className="btn btn-secondary" disabled={loading && !onCancelOperation} onClick={loading ? onCancelOperation : onRequestClose}>{t('cancel')}</button>
           <button type="submit" className="btn btn-primary" disabled={loading || !(local ? localPath : gitUrl).trim()}>{t('installFlow.detect')}</button>

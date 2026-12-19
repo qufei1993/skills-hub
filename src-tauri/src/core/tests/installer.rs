@@ -127,42 +127,42 @@ fn commit_all(repo: &git2::Repository, msg: &str) -> git2::Oid {
 
 #[test]
 fn parses_github_urls() {
-    let p = super::parse_github_url("https://github.com/owner/repo");
+    let p = super::parse_git_source("https://github.com/owner/repo");
     assert_eq!(p.clone_url, "https://github.com/owner/repo.git");
     assert!(p.branch.is_none());
     assert!(p.subpath.is_none());
 
-    let p = super::parse_github_url("anthropics/skills");
+    let p = super::parse_git_source("anthropics/skills");
     assert_eq!(p.clone_url, "https://github.com/anthropics/skills.git");
     assert!(p.branch.is_none());
     assert!(p.subpath.is_none());
 
-    let p = super::parse_github_url("github.com/owner/repo");
+    let p = super::parse_git_source("github.com/owner/repo");
     assert_eq!(p.clone_url, "https://github.com/owner/repo.git");
     assert!(p.branch.is_none());
     assert!(p.subpath.is_none());
 
-    let p = super::parse_github_url("https://github.com/owner/repo/tree/main/skills/x");
+    let p = super::parse_git_source("https://github.com/owner/repo/tree/main/skills/x");
     assert_eq!(p.clone_url, "https://github.com/owner/repo.git");
     assert_eq!(p.branch.as_deref(), Some("main"));
     assert_eq!(p.subpath.as_deref(), Some("skills/x"));
 
-    let p = super::parse_github_url("owner/repo/tree/main/skills/x");
+    let p = super::parse_git_source("owner/repo/tree/main/skills/x");
     assert_eq!(p.clone_url, "https://github.com/owner/repo.git");
     assert_eq!(p.branch.as_deref(), Some("main"));
     assert_eq!(p.subpath.as_deref(), Some("skills/x"));
 
-    let p = super::parse_github_url("https://github.com/owner/repo/blob/main/skills/x/SKILL.md");
+    let p = super::parse_git_source("https://github.com/owner/repo/blob/main/skills/x/SKILL.md");
     assert_eq!(p.clone_url, "https://github.com/owner/repo.git");
     assert_eq!(p.branch.as_deref(), Some("main"));
     assert_eq!(p.subpath.as_deref(), Some("skills/x"));
 
-    let p = super::parse_github_url("https://github.com/owner/repo/blob/main/SKILL.md");
+    let p = super::parse_git_source("https://github.com/owner/repo/blob/main/SKILL.md");
     assert_eq!(p.clone_url, "https://github.com/owner/repo.git");
     assert_eq!(p.branch.as_deref(), Some("main"));
     assert_eq!(p.subpath.as_deref(), Some("."));
 
-    let p = super::parse_github_url("/local/path/to/repo");
+    let p = super::parse_git_source("/local/path/to/repo");
     assert_eq!(p.clone_url, "/local/path/to/repo");
 }
 
@@ -2831,4 +2831,142 @@ fn issue_121_identical_import_reuses_the_record_and_changed_import_reports_manag
     assert_eq!(conflict.central_path(), first.central_path);
     assert!(!first.central_path.join("extra.txt").exists());
     assert_eq!(store.list_skills().unwrap(), before);
+}
+
+#[test]
+fn hosted_git_sources_keep_project_and_transport_boundaries() {
+    for (host, project) in [
+        ("github.com", "owner/tools"),
+        ("gitee.com", "owner/tools"),
+        ("gitlab.com", "org/group/tree/tools"),
+    ] {
+        let https = format!("https://{host}/{project}.git");
+        for url in [
+            format!("http://{host}/{project}"),
+            format!("{host}/{project}"),
+            https.clone(),
+        ] {
+            let source = super::parse_git_source(&url);
+            assert_eq!(source.clone_url, https);
+            assert_eq!(source.branch, None);
+            assert_eq!(source.subpath, None);
+        }
+        for ssh in [
+            format!("git@{host}:{project}.git"),
+            format!("ssh://git@{host}/{project}.git"),
+        ] {
+            assert_eq!(super::parse_git_source(&ssh).clone_url, ssh);
+            assert!(super::same_git_skill_source(&https, Some("a"), &ssh, "a"));
+            assert!(super::same_sync_skill_source(
+                &ssh,
+                Some("a"),
+                &https,
+                Some("a")
+            ));
+        }
+    }
+    let a = "git@gitlab.com:org/group/a.git";
+    for other in [
+        "git@gitlab.com:org/group/b.git",
+        "https://gitlab.com/org/other/a.git",
+        "https://gitlab.com/org/group.git",
+    ] {
+        assert!(!super::same_git_skill_source(a, Some("x"), other, "x"));
+        assert!(!super::same_sync_skill_source(
+            a,
+            Some("x"),
+            other,
+            Some("x")
+        ));
+    }
+    assert!(!super::same_git_skill_source(
+        "gitee.com/org/a",
+        None,
+        "org/a",
+        "."
+    ));
+    let custom = "https://gitlab.example.org/org/group/tools.git";
+    assert_eq!(super::parse_git_source(custom).clone_url, custom);
+}
+
+#[test]
+fn hosted_git_web_routes_keep_ref_and_never_enable_github_api_on_other_hosts() {
+    for (project, route) in [
+        ("gitlab.com/org/group/tools", "/-/"),
+        ("gitee.com/org/tools", "/"),
+    ] {
+        let folder = format!("https://{project}{route}tree/stable/skills/a");
+        let file = format!("{project}{route}blob/stable/skills/a/SKILL.md");
+        for url in [&folder, &file] {
+            let parsed = super::parse_git_source(url);
+            assert_eq!(parsed.clone_url, format!("https://{project}.git"));
+            assert_eq!(parsed.branch.as_deref(), Some("stable"));
+            assert_eq!(parsed.subpath.as_deref(), Some("skills/a"));
+            assert!(super::parse_github_api_params(
+                &parsed.clone_url,
+                parsed.branch.as_deref(),
+                parsed.subpath.as_deref()
+            )
+            .is_none());
+        }
+        assert!(super::same_sync_skill_source(&folder, None, &file, None));
+        assert!(!super::same_sync_skill_source(
+            &folder,
+            None,
+            &file.replace("stable", "dev"),
+            None
+        ));
+        let root = super::parse_git_source(&format!("{project}{route}blob/stable/SKILL.md"));
+        assert_eq!(root.subpath.as_deref(), Some("."));
+    }
+}
+
+#[test]
+fn hosted_git_decodes_branch_and_skill_path_without_changing_source_identity() {
+    for base in [
+        "https://github.com/org/repo/",
+        "gitee.com/org/repo/",
+        "https://gitlab.com/org/team/repo/-/",
+    ] {
+        let folder = format!("{base}tree/feature%2Fdemo/skills/中文");
+        let file = format!("{base}blob/feature%2fdemo/skills/%E4%B8%AD%E6%96%87/SKILL.md");
+        for url in [&folder, &file] {
+            let parsed = super::parse_git_source(url);
+            assert_eq!(parsed.branch.as_deref(), Some("feature/demo"));
+            assert_eq!(parsed.subpath.as_deref(), Some("skills/中文"));
+        }
+        assert!(super::same_sync_skill_source(&folder, None, &file, None));
+        assert!(!super::same_sync_skill_source(
+            &folder,
+            None,
+            &file.replace("demo", "other"),
+            None
+        ));
+    }
+}
+
+#[test]
+fn hosted_git_gitlab_browser_query_is_not_part_of_the_skill_identity() {
+    let base = "https://gitlab.com/group/subgroup/project/-/";
+    let folder = format!("{base}tree/dev/skills/example");
+    for path in [
+        "tree/dev/skills/example",
+        "blob/dev/skills/example/SKILL.md",
+    ] {
+        let url = format!("{base}{path}?ref_type=heads");
+        let parsed = super::parse_git_source(&url);
+        assert_eq!(
+            parsed.clone_url,
+            "https://gitlab.com/group/subgroup/project.git"
+        );
+        assert_eq!(parsed.branch.as_deref(), Some("dev"));
+        assert_eq!(parsed.subpath.as_deref(), Some("skills/example"));
+        assert!(super::same_git_skill_source(
+            &folder,
+            None,
+            &url,
+            "skills/example"
+        ));
+        assert!(super::same_sync_skill_source(&folder, None, &url, None));
+    }
 }
