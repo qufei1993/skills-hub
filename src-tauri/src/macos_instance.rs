@@ -50,13 +50,32 @@ fn claim(identifier: &str, session: Option<u32>, restore: impl Fn() -> bool + 's
         eprintln!("Could not identify the macOS login session. Opening a new window.");
         return Launch::Start(None);
     };
-    let name = CFString::from_str(&format!("{identifier}.reopen.{session}"));
-    // Registration is atomic across competing launches. No files or process
-    // IDs survive an exit, and a failed handoff must never swallow a launch.
-    if let Some(listener) = Listener::register(&name, restore) {
+    let name = format!("{identifier}.reopen.{session}");
+    let recovery = CFString::from_str(&format!("{name}.recovery"));
+    let primary = CFString::from_str(&name);
+    // A healthy recovery window takes precedence even after the original
+    // owner exits and its primary name becomes available again.
+    let existing = CFMessagePort::new_remote(None, Some(&recovery));
+    if existing.as_ref().is_some_and(|port| request_show(port)) {
+        return Launch::Restored;
+    }
+
+    let restore = Restore::new(restore);
+    if let Some(listener) = Listener::register(&primary, restore.clone()) {
         return Launch::Start(Some(listener));
     }
-    if CFMessagePort::new_remote(None, Some(&name)).is_some_and(|port| request_show(&port)) {
+    if CFMessagePort::new_remote(None, Some(&primary)).is_some_and(|port| request_show(&port)) {
+        return Launch::Restored;
+    }
+
+    // Competing launches can time out together. Only the winner should
+    // start a recovery window. The others ask that winner to restore it.
+    if let Some(listener) = Listener::register(&recovery, restore) {
+        return Launch::Start(Some(listener));
+    }
+    if !existing.as_ref().is_some_and(|port| port.is_valid())
+        && CFMessagePort::new_remote(None, Some(&recovery)).is_some_and(|port| request_show(&port))
+    {
         return Launch::Restored;
     }
     eprintln!("Could not confirm that the existing window was restored. Opening a new window.");
@@ -79,6 +98,12 @@ fn request_show(port: &CFMessagePort) -> bool {
 
 struct Restore(Box<dyn Fn() -> bool>);
 
+impl Restore {
+    fn new(callback: impl Fn() -> bool + 'static) -> Rc<Self> {
+        Rc::new(Self(Box::new(callback)))
+    }
+}
+
 pub(super) struct Listener {
     port: CFRetained<CFMessagePort>,
     source: CFRetained<CFRunLoopSource>,
@@ -87,8 +112,7 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    fn register(name: &CFString, restore: impl Fn() -> bool + 'static) -> Option<Self> {
-        let restore = Rc::new(Restore(Box::new(restore)));
+    fn register(name: &CFString, restore: Rc<Restore>) -> Option<Self> {
         let mut context = CFMessagePortContext {
             version: 0,
             info: Rc::as_ptr(&restore).cast_mut().cast(),
@@ -159,7 +183,7 @@ unsafe extern "C-unwind" fn receive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -168,10 +192,14 @@ mod tests {
     // A separate process exercises real port registration and replies. Core
     // Foundation may return the existing port for a same-process registration.
     fn second_launch(identifier: &str, expected: &str) {
+        run_child(identifier, "login_session_handoff", expected);
+    }
+
+    fn run_child(identifier: &str, test: &str, expected: &str) {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "macos_instance::tests::login_session_handoff",
+                &format!("macos_instance::tests::{test}"),
                 "--nocapture",
             ])
             .env(CHILD, identifier)
@@ -203,7 +231,7 @@ mod tests {
         if let Ok(id) = std::env::var(CHILD) {
             let result = match claim(&id, login_session(), || false) {
                 Launch::Restored => "restored",
-                Launch::Start(Some(_)) => "primary",
+                Launch::Start(Some(_)) => "listening",
                 Launch::Start(None) => "fallback",
             };
             println!("launch={result}");
@@ -221,7 +249,7 @@ mod tests {
             panic!("could not simulate the previous login");
         };
         old.listen();
-        second_launch(&id, "primary");
+        second_launch(&id, "listening");
         assert_eq!(count.get(), 0, "the old login must never receive a reopen");
 
         let restored = Rc::new(Cell::new(true));
@@ -237,20 +265,87 @@ mod tests {
         second_launch(&id, "restored");
         assert_eq!(count.get(), 1);
         restored.set(false);
-        second_launch(&id, "fallback");
+        second_launch(&id, "listening");
         assert_eq!(count.get(), 2);
         drop(current);
-        second_launch(&id, "primary");
+        second_launch(&id, "listening");
     }
 
     #[test]
-    fn unresponsive_owner_and_unknown_session_do_not_suppress_startup() {
+    fn unknown_session_does_not_suppress_startup() {
         let id = format!("com.skillshub.test.{}", uuid::Uuid::new_v4());
         assert!(matches!(claim(&id, None, || true), Launch::Start(None)));
-        let Launch::Start(Some(_unresponsive)) = claim(&id, login_session(), || true) else {
+    }
+
+    #[test]
+    fn competing_recovery_wins_during_failed_handoff() {
+        let id = format!("com.skillshub.test.{}", uuid::Uuid::new_v4());
+        let session = login_session().unwrap();
+        let name = CFString::from_str(&format!("{id}.reopen.{session}.recovery"));
+        let winner = RefCell::new(None);
+        let shown = Rc::new(Cell::new(false));
+        let record = shown.clone();
+        let Launch::Start(Some(original)) = claim(&id, Some(session), move || {
+            // Another launcher wins the recovery name while the child is
+            // waiting for our reply, after its initial lookup missed.
+            let record = record.clone();
+            let listener = Listener::register(
+                &name,
+                Restore::new(move || {
+                    record.set(true);
+                    true
+                }),
+            )
+            .unwrap();
+            listener.listen();
+            winner.replace(Some(listener));
+            false
+        }) else {
+            panic!("could not register original instance");
+        };
+        original.listen();
+        second_launch(&id, "restored");
+        assert!(shown.get());
+    }
+
+    #[test]
+    fn recovery_survives_original_owner_exit() {
+        if let Ok(id) = std::env::var(CHILD) {
+            let count = Rc::new(Cell::new(0));
+            let record = count.clone();
+            let Launch::Start(Some(recovery)) = claim(&id, login_session(), move || {
+                record.set(record.get() + 1);
+                true
+            }) else {
+                panic!("a recovery window must own a listener after timeout");
+            };
+            recovery.listen();
+            second_launch(&id, "restored");
+            assert_eq!(count.get(), 1);
+            // The parent releases the stalled port before acknowledging this request.
+            second_launch(&format!("{id}.release"), "restored");
+            second_launch(&id, "restored");
+            assert_eq!(count.get(), 2);
+            drop(recovery);
+            second_launch(&id, "listening");
+            println!("launch=recovered");
+            return;
+        }
+
+        let id = format!("com.skillshub.test.{}", uuid::Uuid::new_v4());
+        let Launch::Start(Some(stalled)) = claim(&id, login_session(), || true) else {
             panic!("could not register unresponsive instance");
         };
-        // No run-loop source is scheduled. The request must time out.
-        second_launch(&id, "fallback");
+        // Only schedule the control port. The original owner never answers.
+        let stalled = RefCell::new(Some(stalled));
+        let Launch::Start(Some(control)) =
+            claim(&format!("{id}.release"), login_session(), move || {
+                stalled.borrow_mut().take().is_some()
+            })
+        else {
+            panic!("could not register release control");
+        };
+        control.listen();
+        run_child(&id, "recovery_survives_original_owner_exit", "recovered");
     }
 }

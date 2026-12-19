@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- **macOS startup**: Skills Hub opens in the current login session even if a process from a previous login is still running. A second launch exits only after the existing window confirms it is visible.
+- Skills Hub opens on macOS even if a process from a previous login is still running. If the current window stops responding, Skills Hub opens a new window and reuses it on subsequent launches.
 - Scheduled updates respect the auto-update switch. Running an update once leaves the schedule unchanged. The Updates page can remove a leftover task or restore a missing one.
 - Automatic updates show completed checks out of the total, including failed checks. The page distinguishes this progress from manual checks.
 - When an automatic update blocks an action, the notification shows the current Skill, progress, and a link to Updates.
