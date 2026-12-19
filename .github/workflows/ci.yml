@@ -149,6 +149,10 @@ jobs:
       - name: AI management native recovery regressions
         shell: bash
         run: bash scripts/check-ai-management-native.sh
+      - name: Verify macOS single-instance handoff across login sessions
+        if: runner.os == 'macOS'
+        working-directory: src-tauri
+        run: cargo test --locked --features cli --lib macos_instance::tests
       - run: npm run build
       - run: npm run cli:prepare -- --target ${{ matrix.target }}
       - name: Verify Linux CLI in a headless Ubuntu container
