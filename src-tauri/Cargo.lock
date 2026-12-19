@@ -165,6 +165,8 @@ dependencies = [
  "keyring",
  "log",
  "mockito",
+ "objc2-core-foundation",
+ "objc2-security",
  "reqwest",
  "rusqlite",
  "rustix",

@@ -1,6 +1,8 @@
 pub mod cli;
 mod commands;
 pub mod core;
+#[cfg(target_os = "macos")]
+mod macos_instance;
 pub mod services;
 mod window_lifecycle;
 
@@ -83,7 +85,7 @@ pub fn run() {
     let _ = dotenvy::dotenv();
     let is_background_update = is_background_update_args(std::env::args());
     let builder = tauri::Builder::default();
-    #[cfg(desktop)]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     let builder = if std::env::args().any(|arg| arg == "--background-task") {
         builder
     } else {
@@ -417,16 +419,29 @@ pub fn run() {
         .build(runtime_context(is_background_update))
         .expect("error while running tauri application");
     #[cfg(target_os = "macos")]
-    let app = {
+    let (app, mut instance) = {
         let mut app = app;
         if is_background_update {
             // Configure the runtime before run(): setup executes after macOS activates the app.
             app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+            (app, None)
+        } else {
+            match macos_instance::launch(app.handle()) {
+                macos_instance::Launch::Restored => return,
+                macos_instance::Launch::Start(listener) => (app, listener),
+            }
         }
-        app
     };
     app.run(move |_app, _event| {
+        #[cfg(target_os = "macos")]
+        if matches!(_event, tauri::RunEvent::Ready) {
+            if let Some(listener) = &instance {
+                listener.listen();
+            }
+        }
         if matches!(_event, tauri::RunEvent::Exit) {
+            #[cfg(target_os = "macos")]
+            drop(instance.take());
             if let Some(state) = _app.try_state::<window_lifecycle::WindowLifecycle>() {
                 state.stop();
             }
