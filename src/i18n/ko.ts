@@ -1876,7 +1876,7 @@ export const ko = {
       "github_copilot": "GitHub Copilot",
       "clawdbot": "Clawdbot",
       "droid": "Droid",
-      "windsurf": "Windsurf",
+      "devin": "Devin",
       "moltbot": "MoltBot",
       "hermes_agent": "Hermes Agent",
       "aider_desk": "AiderDesk",

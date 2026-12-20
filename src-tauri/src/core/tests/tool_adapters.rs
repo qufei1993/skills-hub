@@ -415,8 +415,10 @@ fn project_relative_skills_dir_maps_supported_agents() {
     let openclaw = adapter_by_key("openclaw").unwrap();
     assert_eq!(project_relative_skills_dir(&openclaw), "skills");
 
-    let windsurf = adapter_by_key("windsurf").unwrap();
-    assert_eq!(project_relative_skills_dir(&windsurf), ".windsurf/skills");
+    let devin = adapter_by_key("devin").unwrap();
+    assert_eq!(devin.relative_skills_dir, ".config/devin/skills");
+    assert_eq!(devin.relative_detect_dir, ".config/devin");
+    assert_eq!(project_relative_skills_dir(&devin), ".devin/skills");
 
     let qwen = adapter_by_key("qwen_code").unwrap();
     assert_eq!(project_relative_skills_dir(&qwen), ".qwen/skills");
@@ -468,7 +470,7 @@ fn adapters_sharing_project_skills_dir_groups_agents_tools() {
     assert!(keys.contains("antigravity"));
     assert!(!keys.contains("cline"));
     assert!(!keys.contains("claude_code"));
-    assert!(!keys.contains("windsurf"));
+    assert!(!keys.contains("devin"));
 }
 
 #[test]
