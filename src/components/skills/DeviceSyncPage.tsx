@@ -753,6 +753,7 @@ const DeviceSyncPage = ({
   }
 
   const latestFailure = history[0]?.status === 'failed' && history[0]?.finished_at === status?.last_run_at && status?.last_run_status === 'failed' ? getSyncFailureKind(history[0].error) : null
+  const failureCode = (kind?: string | null) => `DEVICE_SYNC_FAILURE_${getSyncFailureKind(kind)}`
   const recoveryFailure = (credentialFailure?.runAt === status?.last_run_at ? credentialFailure?.kind : null) || (history[0]?.id !== resolvedCredentialFailureId && latestFailure && ['credentialMissing', 'credential', 'auth'].includes(latestFailure) ? latestFailure : null)
   const recoverCredentials = () => {
     openSettingsDrawer()
@@ -832,7 +833,7 @@ const DeviceSyncPage = ({
                   </span>
                 </span>
                 <small>{t(status?.last_run_status === 'unchanged' ? 'deviceSync.lastConfirmedValue' : 'deviceSync.lastSyncValue', { value: status?.last_run_at ? new Date(status.last_run_at).toLocaleString() : t('deviceSync.never') })}</small>
-                {experience.syncState === 'failed' && !centralContentBlocked ? <p className="device-sync-failure-reason" role="status">{t(`deviceSync.failureReasons.${getSyncFailureKind(history[0]?.status === 'failed' && history[0]?.finished_at === status?.last_run_at ? history[0].error : null)}`)}</p> : null}
+                {experience.syncState === 'failed' && !centralContentBlocked ? <div className="device-sync-failure-reason" role="status"><p>{t(`deviceSync.failureReasons.${getSyncFailureKind(history[0]?.status === 'failed' && history[0]?.finished_at === status?.last_run_at ? history[0].error : null)}`)}</p><small>{t('deviceSync.failureCode', { code: failureCode(history[0]?.status === 'failed' && history[0]?.finished_at === status?.last_run_at ? history[0].error : null) })}</small></div> : null}
               </span>
             </div>
             <div className="device-sync-map">
@@ -947,7 +948,7 @@ const DeviceSyncPage = ({
                 ) : (
                   <article key={item.id} className="device-sync-history-legacy">
                     <time>{new Date(item.started_at).toLocaleString()}</time>
-                    {item.status === 'failed' ? <details className="device-sync-failure-details"><summary>{t('deviceSync.failureDetails')}</summary><p>{t(`deviceSync.failureReasons.${getSyncFailureKind(item.error)}`)}</p></details> : <span>{t('deviceSync.previewSummary', item)}</span>}
+                    {item.status === 'failed' ? <details className="device-sync-failure-details"><summary>{t('deviceSync.failureDetails')}</summary><p>{t(`deviceSync.failureReasons.${getSyncFailureKind(item.error)}`)}</p><small>{t('deviceSync.failureCode', { code: failureCode(item.error) })}</small></details> : <span>{t('deviceSync.previewSummary', item)}</span>}
                     <em className={item.status}>{t(`deviceSync.status.${item.status}`, { defaultValue: item.status })}</em>
                     {item.status !== 'failed' ? <small>{t('deviceSync.legacyHistoryNote')}</small> : null}
                   </article>

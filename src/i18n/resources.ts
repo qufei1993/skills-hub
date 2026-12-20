@@ -1064,6 +1064,7 @@ export const resources = {
         changes: 'changes',
         noHistory: 'No sync history yet.',
         failureDetails: 'View failure reason',
+        failureCode: 'Diagnostic code: {{code}}',
         failureReasons: {
   "centralMissing": "Device sync stopped because central Skill content is missing. Open My Skills to inspect the affected Skills and paths. Restore the directories yourself or explicitly delete the unwanted records, then retry. No automatic recovery was performed.",
   "targetModified": "A local Skill or tool copy has changed. Sync stopped to protect your edits. Compare and back up the changes before retrying.",
@@ -1074,7 +1075,7 @@ export const resources = {
   "credentialMissing": "No credential was found for this configuration in the current app environment. Authorize again or enter a token; disconnecting is not required.",
   "visibility": "Repository visibility is unknown. Select the repository again in Sync settings.",
   "publicUpload": "Uploading to this public repository needs confirmation in Sync settings.",
-  "privateKey": "Potential private-key content was detected. Remove it from the Skill before syncing.",
+  "privateKey": "Potential private-key content was detected. Check the Skill folders for .pem, .key, id_rsa, id_ed25519, or PEM private-key markers, remove the file, then retry.",
   "integrity": "Sync content failed integrity checks or a snapshot is missing. Keep both versions and check the repository before retrying.",
   "disk": "There is not enough disk space. Free up space and retry.",
   "permission": "A local file could not be accessed. Check directory permissions and retry.",
@@ -2989,6 +2990,7 @@ export const resources = {
         changes: '项变化',
         noHistory: '还没有同步记录。',
         failureDetails: '查看失败原因',
+        failureCode: '诊断代码：{{code}}',
         failureReasons: {
   "centralMissing": "中心内容缺失，已停止设备同步。请在“我的 Skills”查看异常 Skill 及其路径，自行恢复目录或明确删除不需要的记录后重试。应用未执行自动恢复。",
   "network": "无法连接同步仓库。请检查网络或代理后重试。",
@@ -2998,7 +3000,7 @@ export const resources = {
   "credentialMissing": "当前应用环境中找不到此配置对应的凭据。请重新授权或填写 Token，无需断开连接。",
   "visibility": "尚未确认仓库可见性。请在同步设置中重新选择仓库。",
   "publicUpload": "上传到公开仓库前，需要在同步设置中确认。",
-  "privateKey": "检测到可能的私钥内容。请先从 Skill 中移除，再进行同步。",
+  "privateKey": "检测到可能的私钥内容。请检查 Skill 目录中的 .pem、.key、id_rsa、id_ed25519 文件或 PEM 私钥标记，移除后再重试。",
   "integrity": "同步内容未通过完整性检查，或所需快照缺失。请保留双方版本，检查仓库后再重试。",
   "disk": "磁盘空间不足。请释放空间后重试。",
   "permission": "无法访问本机文件。请检查目录权限后重试。",

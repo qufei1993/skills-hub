@@ -5974,6 +5974,8 @@
   }
 }
 .device-sync-failure-reason { margin: 3px 0 0; color: var(--status-error); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.device-sync-failure-reason p { margin: 0; }
+.device-sync-failure-reason small, .device-sync-failure-details small { display: block; margin-top: 4px; color: var(--text-tertiary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 .device-sync-failure-details { min-width: 0; font-size: 12px; line-height: 1.6; }
 .device-sync-failure-details[open] { padding-block: 10px; }
 @media (max-width: 760px) { .device-sync-failure-details { grid-column: 1 / -1; } }
