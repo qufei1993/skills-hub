@@ -619,6 +619,7 @@ describe('DeviceSyncPage', () => {
     render(<DeviceSyncPage active isTauri onSkillsChanged={vi.fn(async () => undefined)} onConflictCountChange={vi.fn()} onOpenToolIssues={vi.fn()} t={t} />)
     const reason = error === 'DEVICE_SYNC_FAILURE_network' ? 'network' : 'unknown'
     expect(await screen.findByText(`deviceSync.failureReasons.${reason}`)).toBeTruthy()
+    expect(screen.getAllByText('deviceSync.failureCode').length).toBeGreaterThan(0)
     fireEvent.click(screen.getByRole('tab', { name: 'deviceSync.history' }))
     const details = screen.getByText('deviceSync.failureDetails').closest('details')!
     fireEvent.click(within(details).getByText('deviceSync.failureDetails'))
