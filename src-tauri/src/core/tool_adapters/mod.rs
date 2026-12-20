@@ -58,7 +58,7 @@ pub enum ToolId {
     GithubCopilot,
     Clawdbot,
     Droid,
-    Windsurf,
+    Devin,
     Moltbot,
     HermesAgent,
     AiderDesk,
@@ -129,7 +129,7 @@ impl ToolId {
             ToolId::GithubCopilot => "github_copilot",
             ToolId::Clawdbot => "clawdbot",
             ToolId::Droid => "droid",
-            ToolId::Windsurf => "windsurf",
+            ToolId::Devin => "devin",
             ToolId::Moltbot => "moltbot",
             ToolId::HermesAgent => "hermes_agent",
             ToolId::AiderDesk => "aider_desk",
@@ -850,11 +850,11 @@ pub fn default_tool_adapters() -> Vec<ToolAdapter> {
             relative_detect_dir: ".factory",
         },
         ToolAdapter {
-            id: ToolId::Windsurf,
-            display_name: "Windsurf",
-            // add-skill global path: ~/.codeium/windsurf/skills/
-            relative_skills_dir: ".codeium/windsurf/skills",
-            relative_detect_dir: ".codeium/windsurf",
+            id: ToolId::Devin,
+            display_name: "Devin",
+            // Devin Local global path: ~/.config/devin/skills/
+            relative_skills_dir: ".config/devin/skills",
+            relative_detect_dir: ".config/devin",
         },
         ToolAdapter {
             id: ToolId::Moltbot,
@@ -1076,7 +1076,7 @@ pub fn project_relative_skills_dir(adapter: &ToolAdapter) -> &'static str {
         ToolId::QwenCode => ".qwen/skills",
         ToolId::RooCode => ".roo/skills",
         ToolId::Trae | ToolId::TraeCn => ".trae/skills",
-        ToolId::Windsurf => ".windsurf/skills",
+        ToolId::Devin => ".devin/skills",
         ToolId::Zencoder => ".zencoder/skills",
         ToolId::Neovate => ".neovate/skills",
         ToolId::Pochi => ".pochi/skills",

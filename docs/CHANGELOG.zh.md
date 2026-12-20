@@ -6,6 +6,8 @@
 
 ### 新增
 
+- 将 Windsurf 工具适配器更新为 Devin，使用 Devin Local 的全局目录 `~/.config/devin/skills` 和项目目录 `.devin/skills`。
+
 - 支持通过 Gitee 和 GitLab.com 的仓库地址、目录或 SKILL.md 链接导入 Skill。可直接粘贴带 `ref_type=heads` 的 GitLab 链接，支持中文目录和含斜杠的分支名。安装、更新和设备同步时保留 GitLab 的完整子组路径。感谢 [@nightfall-yl](https://github.com/nightfall-yl) 在 [#228](https://github.com/qufei1993/skills-hub/pull/228) 中的贡献。
 
 ### 修复
@@ -14,6 +16,7 @@
 - 定时更新遵循自动更新开关。立即执行一次不会更改定时计划，可在「更新」页移除残留任务或恢复缺失的任务。
 - 自动更新显示已检查数量和本轮总数，失败项计入已检查数量。页面单独标明手动检查状态。
 - 操作因自动更新而暂时无法执行时，提示会显示当前处理的 Skill 和检查进度，点击「查看进度」可进入更新页。
+- 设备同步失败时，在状态和历史记录中显示稳定的诊断代码，并补充私钥清理指引。
 
 ## [1.2.0]
 
