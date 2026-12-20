@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [1.2.1]
+
 ### Added
 
 - Replace the Windsurf tool adapter with Devin, using Devin Local's global `~/.config/devin/skills` and project `.devin/skills` directories.

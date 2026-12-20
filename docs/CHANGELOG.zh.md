@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.2.1]
+
 ### 新增
 
 - 将 Windsurf 工具适配器更新为 Devin，使用 Devin Local 的全局目录 `~/.config/devin/skills` 和项目目录 `.devin/skills`。
