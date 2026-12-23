@@ -24,7 +24,7 @@ If macOS says the app is damaged or the developer cannot be verified, see the [i
 
 ## Supported tools
 
-Skills Hub supports **66 AI coding tools**, including Claude Code, Codex, Cursor, and OpenCode. Custom tool directories are also supported.
+Skills Hub supports **67 AI coding tools**, including Claude Code, Codex, Cursor, and OpenCode. Custom tool directories are also supported.
 
 [View the full supported tool list →](https://aiskillshub.link/docs/tool-paths)
 

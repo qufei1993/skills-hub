@@ -1701,7 +1701,7 @@ fn saving_custom_tool_config_creates_enabled_skills_dir() {
     );
     for tool in tools.iter().filter(|tool| !tool.is_custom) {
         let expected = cfg!(any(target_os = "macos", target_os = "linux"))
-            && !matches!(tool.key.as_str(), "hermes_agent" | "workbuddy");
+            && !matches!(tool.key.as_str(), "hermes_agent" | "workbuddy" | "rovo");
         assert_eq!(tool.supports_project_scope, expected, "{}", tool.key);
     }
     assert!(created_tool.enabled);

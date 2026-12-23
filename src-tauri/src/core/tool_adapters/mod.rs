@@ -76,6 +76,7 @@ pub enum ToolId {
     OhMyPi,
     PositAssistant,
     QoderCn,
+    Rovo,
     RovoDev,
     Warp,
     Zed,
@@ -147,6 +148,7 @@ impl ToolId {
             ToolId::OhMyPi => "oh_my_pi",
             ToolId::PositAssistant => "posit_assistant",
             ToolId::QoderCn => "qoder_cn",
+            ToolId::Rovo => "rovo",
             ToolId::RovoDev => "rovo_dev",
             ToolId::Warp => "warp",
             ToolId::Zed => "zed",
@@ -971,6 +973,12 @@ const ADDITIONAL_ADAPTERS: &[ToolAdapter] = &[
         relative_detect_dir: ".qoder-cn",
     },
     ToolAdapter {
+        id: ToolId::Rovo,
+        display_name: "Rovo CLI",
+        relative_skills_dir: ".rovo/skills",
+        relative_detect_dir: ".rovo",
+    },
+    ToolAdapter {
         id: ToolId::RovoDev,
         display_name: "Rovo Dev CLI",
         relative_skills_dir: ".rovodev/skills",
@@ -1035,7 +1043,10 @@ pub fn resolve_project_path(adapter: &ToolAdapter, project_root: &Path) -> Resul
 }
 
 pub fn supports_project_scope(adapter: &ToolAdapter) -> bool {
-    !matches!(adapter.id, ToolId::HermesAgent | ToolId::WorkBuddy)
+    !matches!(
+        adapter.id,
+        ToolId::HermesAgent | ToolId::WorkBuddy | ToolId::Rovo
+    )
 }
 
 pub fn project_relative_skills_dir(adapter: &ToolAdapter) -> &'static str {
@@ -1096,6 +1107,7 @@ pub fn project_relative_skills_dir(adapter: &ToolAdapter) -> &'static str {
         | ToolId::IbmBob
         | ToolId::Lingma
         | ToolId::PositAssistant
+        | ToolId::Rovo
         | ToolId::RovoDev
         | ToolId::Warp
         | ToolId::Zed

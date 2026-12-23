@@ -335,7 +335,7 @@ fn list_agents_reports_detected_custom_agent_state() {
     );
     for agent in agents.agents.iter().filter(|agent| !agent.is_custom) {
         let expected = cfg!(any(target_os = "macos", target_os = "linux"))
-            && !matches!(agent.key.as_str(), "hermes_agent" | "workbuddy");
+            && !matches!(agent.key.as_str(), "hermes_agent" | "workbuddy" | "rovo");
         assert_eq!(agent.supports_project_scope, expected, "{}", agent.key);
     }
     assert!(agents.installed.contains(&"custom_agent".to_string()));

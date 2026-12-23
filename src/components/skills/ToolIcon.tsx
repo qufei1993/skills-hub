@@ -68,6 +68,7 @@ const logoByToolKey: Record<string, string> = {
   minimax_code: minimaxCodeLogo,
   oh_my_pi: ohMyPiLogo,
   posit_assistant: positAssistantLogo,
+  rovo: rovoDevLogo,
   rovo_dev: rovoDevLogo,
   warp: warpLogo,
   zed: zedLogo,

@@ -42,7 +42,7 @@ it('displays bundled icons for the expanded tool catalog', () => {
   const keys = [
     'aider_desk', 'autohand', 'codearts_agent', 'cortex_code', 'deep_agents',
     'firebender', 'forgecode', 'gitlab_duo', 'grok_build', 'ibm_bob', 'lingma',
-    'minimax_code', 'oh_my_pi', 'posit_assistant', 'qoder_cn', 'rovo_dev', 'warp', 'zed',
+    'minimax_code', 'oh_my_pi', 'posit_assistant', 'qoder_cn', 'rovo', 'rovo_dev', 'warp', 'zed',
   ]
   const tools = keys.map(key => ({
     key, label: key, installed: true, enabled: true, is_custom: false,

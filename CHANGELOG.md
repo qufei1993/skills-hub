@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add Rovo CLI as a separate global target for `~/.rovo/skills`. Rovo Dev CLI continues to use `~/.rovodev/skills`.
+
 ## [1.2.1]
 
 ### Added
