@@ -340,6 +340,16 @@ pub enum ConflictResolution {
     KeepBoth,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TrashEntry {
+    pub id: String,
+    pub skill_id: String,
+    pub skill_name: String,
+    pub trash_path: String,
+    pub deleted_at: i64,
+    pub expires_at: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::DeviceSyncConfig;
@@ -392,14 +402,4 @@ mod tests {
         let legacy: DeviceSyncConfig = serde_json::from_value(value).unwrap();
         assert!(legacy.auto_sync_schedule.is_none());
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct TrashEntry {
-    pub id: String,
-    pub skill_id: String,
-    pub skill_name: String,
-    pub trash_path: String,
-    pub deleted_at: i64,
-    pub expires_at: i64,
 }

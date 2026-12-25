@@ -607,7 +607,12 @@ describe('DeviceSyncPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'deviceSync.syncLocalRepository' }))
     expect(await screen.findByText('deviceSync.failureReasons.auth')).toBeTruthy()
   })
-  it.each(['DEVICE_SYNC_FAILURE_network', null, 'Authorization: Bearer do-not-display'])('shows safe persistent failure details for %s', async (error) => {
+  it.each([
+    ['DEVICE_SYNC_FAILURE_network', 'network'],
+    ['DEVICE_SYNC_FAILURE_pathLength', 'pathLength'],
+    [null, 'unknown'],
+    ['Authorization: Bearer do-not-display', 'unknown'],
+  ])('shows safe persistent failure details for %s', async (error, reason) => {
     invokeMock.mockImplementation((command: string) => {
       if (command === 'get_device_sync_config') return Promise.resolve({ provider: 'github', remote_url: 'https://github.com/example/sync.git', branch: 'main', has_credential: true, visibility: 'private' })
       if (command === 'get_device_sync_status') return Promise.resolve({ configured: true, is_running: false, last_run_status: 'failed', last_run_at: 2000, conflict_count: 0 })
@@ -617,7 +622,6 @@ describe('DeviceSyncPage', () => {
     })
     const t = ((key: string) => key) as TFunction
     render(<DeviceSyncPage active isTauri onSkillsChanged={vi.fn(async () => undefined)} onConflictCountChange={vi.fn()} onOpenToolIssues={vi.fn()} t={t} />)
-    const reason = error === 'DEVICE_SYNC_FAILURE_network' ? 'network' : 'unknown'
     expect(await screen.findByText(`deviceSync.failureReasons.${reason}`)).toBeTruthy()
     expect(screen.getAllByText('deviceSync.failureCode').length).toBeGreaterThan(0)
     fireEvent.click(screen.getByRole('tab', { name: 'deviceSync.history' }))
