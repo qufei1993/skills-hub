@@ -35,7 +35,25 @@ it('separates enabled tools from detected tools and reveals paths only on reques
   expect(screen.queryByText('/tools/cursor')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'toolManagement.showDirectories' }))
   expect(screen.getByText('/tools/cursor')).toBeTruthy()
+  expect(screen.getByText('.agents/skills')).toBeTruthy()
   expect(props.onToolConfigChange).not.toHaveBeenCalled()
+})
+
+it('shows only the global directory for Rovo CLI even when a project path is supplied', () => {
+  const status: ToolStatusDto = {
+    installed: ['rovo'],
+    newly_installed: [],
+    tools: [{
+      key: 'rovo', label: 'Rovo CLI', installed: true, enabled: true, is_custom: false,
+      skills_dir: '/home/test/.rovo/skills', project_skills_dir: '.rovo/skills',
+      supports_project_scope: false, sync_mode: 'auto',
+    }],
+  }
+  render(<ToolsPage toolStatus={status} toolConfig={null} onToolConfigChange={vi.fn()} t={t} />)
+  fireEvent.click(screen.getByRole('button', { name: 'toolManagement.showDirectories' }))
+  expect(screen.getByText('/home/test/.rovo/skills')).toBeTruthy()
+  expect(screen.queryByText('toolManagement.projectDirectory')).toBeNull()
+  expect(screen.queryByText('.rovo/skills')).toBeNull()
 })
 
 it('displays bundled icons for the expanded tool catalog', () => {

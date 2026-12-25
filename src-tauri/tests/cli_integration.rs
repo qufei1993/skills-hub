@@ -75,7 +75,10 @@ fn rovo_cli_deploys_globally_without_touching_rovo_dev() {
     assert!(rovo.detected);
     assert!(!rovo.supports_project_scope);
     assert!(!legacy.detected);
-    assert!(legacy.supports_project_scope);
+    assert_eq!(
+        legacy.supports_project_scope,
+        cfg!(any(target_os = "macos", target_os = "linux"))
+    );
 
     fixture.install("example");
     fixture.json(&["skills", "deploy", "example", "--agent", "rovo"], None);

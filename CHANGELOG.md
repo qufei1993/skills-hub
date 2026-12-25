@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - Add Rovo CLI as a separate global target for `~/.rovo/skills`. Rovo Dev CLI continues to use `~/.rovodev/skills`.
 
+### Fixed
+
+- The Tools page now shows a project directory only when the tool supports project deployment on the current platform.
+
 ## [1.2.1]
 
 ### Added
