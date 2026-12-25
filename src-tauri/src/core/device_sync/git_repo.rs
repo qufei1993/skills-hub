@@ -10,6 +10,12 @@ use git2::{
 use super::types::{CredentialUsage, DeviceSyncConfig, DeviceSyncDevice};
 use crate::core::network_proxy::{git_fetch_options, git_push_options};
 
+fn enable_long_paths(repo: &Repository) -> Result<(), git2::Error> {
+    repo.config()?
+        .open_level(git2::ConfigLevel::Local)?
+        .set_bool("core.longpaths", true)
+}
+
 pub fn open_or_clone(
     path: &Path,
     config: &DeviceSyncConfig,
@@ -20,6 +26,9 @@ pub fn open_or_clone(
         let repo = Repository::open(path).context("open device sync repository")?;
         let matches_origin = origin_matches(&repo, config);
         if matches_origin {
+            if cfg!(windows) {
+                enable_long_paths(&repo).context("enable long paths in device sync repository")?;
+            }
             Ok(repo)
         } else {
             drop(repo);
@@ -36,6 +45,13 @@ pub fn open_or_clone(
         fetch.follow_redirects(remote_redirect_policy(token));
         let mut builder = RepoBuilder::new();
         builder.fetch_options(fetch);
+        if cfg!(windows) {
+            // libgit2 checks out the default branch before clone returns.
+            builder.remote_create(|repo, name, url| {
+                enable_long_paths(repo)?;
+                repo.remote(name, url)
+            });
+        }
         builder
             .clone(&config.remote_url, path)
             .context("clone device sync repository")
@@ -417,6 +433,55 @@ mod tests {
 
         let remote = Repository::open_bare(&bare_path).unwrap();
         assert_eq!(remote.refname_to_id("refs/heads/main").unwrap(), second);
+    }
+
+    #[test]
+    fn sync_long_paths_survive_reopening_committing_and_cloning() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote_path = temp.path().join("remote.git");
+        let remote = Repository::init_bare(&remote_path).unwrap();
+        let config = DeviceSyncConfig {
+            remote_url: remote_path.to_str().unwrap().replace('\\', "/"),
+            ..DeviceSyncConfig::default()
+        };
+        let workspace = temp.path().join("existing");
+        let existing = Repository::init(&workspace).unwrap();
+        existing.remote("origin", &config.remote_url).unwrap();
+        existing
+            .config()
+            .unwrap()
+            .set_bool("core.longpaths", false)
+            .unwrap();
+        drop(existing);
+
+        let repo = open_or_clone(&workspace, &config, None, "").unwrap();
+        let path = format!("skills/one/content/{}entry.json", "fixtures/".repeat(30));
+        assert!(path.len() > 260);
+        let oid = commit_file(&repo, &path, "{}", None);
+        assert_eq!(
+            repo.config().unwrap().get_bool("core.longpaths").unwrap(),
+            cfg!(windows)
+        );
+        push(&repo, &config, None, oid, "").unwrap();
+        // Make clone check out the long path before open_or_clone returns.
+        remote.set_head("refs/heads/main").unwrap();
+        let clone = open_or_clone(&temp.path().join("fresh"), &config, None, "").unwrap();
+        if cfg!(windows) {
+            let local = clone
+                .config()
+                .unwrap()
+                .open_level(git2::ConfigLevel::Local)
+                .unwrap();
+            assert!(local.get_bool("core.longpaths").unwrap());
+        }
+        let file = clone.workdir().unwrap().join(&path);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+        fs::remove_file(&file).unwrap();
+        assert_eq!(
+            fetch_and_checkout(&clone, &config, None, "").unwrap(),
+            Some(oid)
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "{}");
     }
 
     #[test]
