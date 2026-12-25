@@ -10,6 +10,7 @@ const KINDS: &[&str] = &[
     "publicUpload",
     "privateKey",
     "integrity",
+    "pathLength",
     "disk",
     "permission",
     "push",
@@ -38,6 +39,13 @@ pub(crate) fn safe_message(raw: &str) -> String {
         "publicUpload"
     } else if has(&["device_sync_visibility_unknown"]) {
         "visibility"
+    } else if has(&[
+        "path too long",
+        "filename too long",
+        "file name too long",
+        "(os error 206)",
+    ]) {
+        "pathLength"
     } else if has(&["private key", "potential private key"]) {
         "privateKey"
     } else if has(&[
@@ -128,6 +136,22 @@ mod tests {
             ("TARGET_MODIFIED|private/local/path", "targetModified"),
             ("text merge snapshot hash mismatch", "integrity"),
             ("no space left on device", "disk"),
+            (
+                "path too long: 'C:/private/skills/one/content/test.json'",
+                "pathLength",
+            ),
+            (
+                "clone device sync repository: Filename too long",
+                "pathLength",
+            ),
+            (
+                "checkout remote sync state: path too long: 'C:/network/401.json'",
+                "pathLength",
+            ),
+            (
+                "copy skill: 文件名或扩展名太长。 (os error 206)",
+                "pathLength",
+            ),
             ("permission denied", "permission"),
             ("remote rejected device sync branch update", "push"),
             ("unrecognized failure", "unknown"),

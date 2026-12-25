@@ -232,6 +232,9 @@ jobs:
       - name: Verify discovery imports preserve managed sources and deployments on Windows
         working-directory: src-tauri
         run: cargo test --locked --features cli --lib services::tests::library
+      - name: Verify device sync with long paths on Windows
+        working-directory: src-tauri
+        run: cargo test --locked --features cli --lib sync_long_paths_survive_reopening_committing_and_cloning
       - name: Verify update checks for local junction sources on Windows
         working-directory: src-tauri
         run: cargo test --locked --features cli --lib content_check_linked_local_source_detects_only_content_changes

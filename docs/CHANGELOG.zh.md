@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- Windows 设备同步支持 Skill 目录中的长路径。如果路径仍超出文件系统限制，同步页面会提示如何缩短路径。[#236](https://github.com/qufei1993/skills-hub/issues/236)
+
 ## [1.2.1]
 
 ### 新增

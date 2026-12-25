@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows device sync now supports long paths in Skill folders. If a path still exceeds the file system limit, sync explains how to shorten it. [#236](https://github.com/qufei1993/skills-hub/issues/236)
+
 ## [1.2.1]
 
 ### Added
