@@ -24,7 +24,7 @@ macOS 首次打开若提示“已损坏”或“无法验证开发者”，请�
 
 ## 支持的工具
 
-支持 **66 个 AI 编程工具**，包括 Claude Code、Codex、Cursor、OpenCode 等，也可以添加自定义工具目录。
+支持 **67 个 AI 编程工具**，包括 Claude Code、Codex、Cursor、OpenCode 等，也可以添加自定义工具目录。
 
 [查看完整工具支持列表 →](https://aiskillshub.link/docs/tool-paths)
 

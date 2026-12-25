@@ -1895,6 +1895,7 @@ export const ko = {
       "oh_my_pi": "Oh My Pi",
       "posit_assistant": "Posit Assistant",
       "qoder_cn": "Qoder CN",
+      "rovo": "Rovo CLI",
       "rovo_dev": "Rovo Dev CLI",
       "warp": "Warp",
       "zed": "Zed"

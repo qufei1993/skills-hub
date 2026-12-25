@@ -358,7 +358,9 @@ const ToolsPage = ({
               </tr>
               {expanded && <tr><td colSpan={3} className="tool-catalog-detail"><dl>
                 <dt>{t('toolManagement.globalDirectory')}</dt><dd>{tool.skills_dir}</dd>
-                {tool.project_skills_dir && <><dt>{t('toolManagement.projectDirectory')}</dt><dd>{tool.project_skills_dir}</dd></>}
+                {tool.supports_project_scope && tool.project_skills_dir && (
+                  <><dt>{t('toolManagement.projectDirectory')}</dt><dd>{tool.project_skills_dir}</dd></>
+                )}
                 {tool.is_custom && <><dt>{t('toolManagement.syncModeLabel')}</dt><dd>{t(`toolManagement.syncModes.${tool.sync_mode ?? 'auto'}`)}</dd></>}
               </dl></td></tr>}
               </tbody>

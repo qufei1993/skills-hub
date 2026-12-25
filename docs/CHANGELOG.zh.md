@@ -4,8 +4,13 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 新增独立的 Rovo CLI 全局同步目标，使用 `~/.rovo/skills`。Rovo Dev CLI 继续使用 `~/.rovodev/skills`。感谢 [@sraizada42](https://github.com/sraizada42) 在 [#237](https://github.com/qufei1993/skills-hub/pull/237) 中的贡献。
+
 ### 修复
 
+- 工具页仅在工具支持当前平台的项目级部署时显示项目目录。
 - Windows 设备同步支持 Skill 目录中的长路径。如果路径仍超出文件系统限制，同步页面会提示如何缩短路径。[#236](https://github.com/qufei1993/skills-hub/issues/236)
 
 ## [1.2.1]

@@ -65,6 +65,28 @@ fn cli_setup_multiple_agents_requires_explicit_scope() {
 }
 
 #[test]
+fn rovo_cli_deploys_globally_without_touching_rovo_dev() {
+    let fixture = Fixture::new();
+    let home = fixture.root.path().join("home");
+    fs::create_dir_all(home.join(".rovo")).unwrap();
+    let agents = fixture.service().list_agents().unwrap().agents;
+    let rovo = agents.iter().find(|a| a.key == "rovo").unwrap();
+    let legacy = agents.iter().find(|a| a.key == "rovo_dev").unwrap();
+    assert!(rovo.detected);
+    assert!(!rovo.supports_project_scope);
+    assert!(!legacy.detected);
+    assert_eq!(
+        legacy.supports_project_scope,
+        cfg!(any(target_os = "macos", target_os = "linux"))
+    );
+
+    fixture.install("example");
+    fixture.json(&["skills", "deploy", "example", "--agent", "rovo"], None);
+    assert!(home.join(".rovo/skills/example/SKILL.md").is_file());
+    assert!(!home.join(".rovodev").exists());
+}
+
+#[test]
 fn expanded_catalog_deploys_to_documented_global_and_project_paths() {
     let fixture = Fixture::new();
     let home = fixture.root.path().join("home");
