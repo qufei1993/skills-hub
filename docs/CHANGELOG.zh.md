@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.2.2]
+
 ### 新增
 
 - 新增独立的 Rovo CLI 全局同步目标，使用 `~/.rovo/skills`。Rovo Dev CLI 继续使用 `~/.rovodev/skills`。感谢 [@sraizada42](https://github.com/sraizada42) 在 [#237](https://github.com/qufei1993/skills-hub/pull/237) 中的贡献。
